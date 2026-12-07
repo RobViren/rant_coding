@@ -1,0 +1,6 @@
+#!/bin/sh
+# Build the debug app and install it on the phone attached over USB or adb wifi.
+set -e
+cd "$(dirname "$0")/android"
+./gradlew -q assembleDebug
+adb install -r app/build/outputs/apk/debug/app-debug.apk
