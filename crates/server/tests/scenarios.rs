@@ -430,3 +430,44 @@ async fn speech_off_lands_voice_turns_without_reply_audio_and_persists() {
     c.send(ClientMsg::Speech { on: None }).await;
     c.until(10, |m| matches!(m, ServerMsg::Speech { on: false }).then_some(())).await;
 }
+
+async fn said(c: &mut Client, text: &str) {
+    c.until(20, |m| matches!(m, ServerMsg::Chat { message, .. } if message.text.contains(text)).then_some(())).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn synthetic_replies_never_leave_a_session_busy() {
+    let s = Server::start("synthetic");
+    let mut c = started(&s, &Keypair::generate().unwrap()).await;
+    c.send(ClientMsg::History { project: "demo".into(), before: u64::MAX }).await;
+    c.send(ClientMsg::TurnText {
+        turn: 70,
+        project: "demo".into(),
+        text: "Add logging until we hit the limit.".into(),
+    })
+    .await;
+    let (mut landed, mut limit) = (false, false);
+    c.until(60, |m| {
+        match m {
+            ServerMsg::Turn { turn: 70, outcome } => landed = *outcome == Outcome::Landed,
+            ServerMsg::Chat { message, .. } => limit |= message.text.contains("hit your limit"),
+            _ => {}
+        }
+        (landed && limit).then_some(())
+    })
+    .await;
+    let stopped =
+        |m: &ServerMsg| matches!(m, ServerMsg::Project(p) if p.session == SessionState::Stopped).then_some(());
+    c.send(ClientMsg::StopSession { project: "demo".into() }).await;
+    c.until(20, stopped).await;
+
+    for f in std::fs::read_dir(s.jsonl_dir("demo")).unwrap().flatten() {
+        let text = std::fs::read_to_string(f.path()).unwrap();
+        let kept: String = text.lines().filter(|l| l.contains("bridge-session")).map(|l| format!("{l}\n")).collect();
+        std::fs::write(f.path(), kept).unwrap();
+    }
+    c.send(ClientMsg::StartSession { project: "demo".into() }).await;
+    said(&mut c, "No response requested.").await;
+    c.send(ClientMsg::StopSession { project: "demo".into() }).await;
+    c.until(20, stopped).await;
+}

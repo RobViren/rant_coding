@@ -1,9 +1,12 @@
 #!/usr/bin/env bash
 # Test words in a turn: "slow" delays the record and the reply, "drop" swallows the first such turn, "permission"
-# shows a tool approval menu after the record and waits for an answer line before replying.
+# shows a tool approval menu after the record and waits for an answer line before replying, "limit" answers with a
+# usage limit error and no turn_duration (as claude 2.1.340 does). A resume of a file with no user record writes claude's
+# synthetic "No response requested." reply, also with no turn_duration.
 id=""
+resume=""
 while [ $# -gt 0 ]; do
-  case "$1" in --session-id|--resume) id="$2"; shift ;; esac
+  case "$1" in --session-id) id="$2"; shift ;; --resume) id="$2"; resume=1; shift ;; esac
   shift
 done
 cwd=$(pwd -P)
@@ -15,6 +18,10 @@ esc() { local s=${1//\\/\\\\}; printf '%s' "${s//\"/\\\"}"; }
 start() {
   [ -s "$f" ] || printf '{"type":"bridge-session","sessionId":"%s","bridgeSessionId":"%s"}\n' "$id" "$bridge" >> "$f"
 }
+synthetic() {
+  printf '{"type":"assistant","isSidechain":false,%s"message":{"model":"<synthetic>","role":"assistant","content":[{"type":"text","text":"%s"}]},"sessionId":"%s"}\n' "$1" "$2" "$id" >> "$f"
+}
+[ -n "$resume" ] && ! grep -q '"type":"user"' "$f" && synthetic "" "No response requested."
 printf '\e[?2004h'
 echo "fake claude $id"
 while IFS= read -r line; do
@@ -33,6 +40,7 @@ while IFS= read -r line; do
   start
   printf '{"type":"user","isSidechain":false,"message":{"role":"user","content":"%s"},"sessionId":"%s","cwd":"%s"}\n' "$(esc "$line")" "$id" "$(esc "$cwd")" >> "$f"
   sleep 0.3
+  if [[ $lower == *limit* ]]; then synthetic '"isApiErrorMessage":true,' "You have hit your limit."; continue; fi
   [[ $lower == *slow* ]] && sleep 4
   if [[ $lower == *permission* ]]; then
     printf '\n Bash command\n   rm -rf build\n Do you want to proceed?\n > 1. Yes\n   2. No\n\n Esc to cancel\n'

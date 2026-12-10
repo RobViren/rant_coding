@@ -7,6 +7,11 @@ pub enum Rec {
     /// A queue record: can confirm a turn landed, but says nothing about whether claude is working.
     Queued(String),
     Assistant(String),
+    /// Written by claude itself, not the model (`<synthetic>`): "No response requested." on a resume with no prior
+    /// turn opens no turn, so it says nothing about work.
+    Synthetic(String),
+    /// A synthetic API or usage limit error. It ends the turn; claude 2.1.340 writes no turn_duration after it.
+    ApiError(String),
     TurnEnd,
     Other,
 }
@@ -40,7 +45,16 @@ pub fn classify(v: &Value) -> Rec {
             }
         }
         Some("queue-operation") => Rec::Queued(text_of(&v["content"])),
-        Some("assistant") => Rec::Assistant(text_of(&v["message"]["content"])),
+        Some("assistant") => {
+            let text = text_of(&v["message"]["content"]);
+            if v["isApiErrorMessage"] == true {
+                Rec::ApiError(text)
+            } else if v["message"]["model"] == "<synthetic>" {
+                Rec::Synthetic(text)
+            } else {
+                Rec::Assistant(text)
+            }
+        }
         Some("system") if v["subtype"] == "turn_duration" => Rec::TurnEnd,
         _ => Rec::Other,
     }
@@ -64,7 +78,7 @@ pub fn chat(v: &Value) -> Option<(bool, String)> {
     let (user, text) = match classify(v) {
         _ if absorbed && v["isSidechain"] != true => (true, text_of(&a["prompt"])),
         Rec::User(t) if v["isCompactSummary"] != true => (true, t),
-        Rec::Assistant(t) => (false, t),
+        Rec::Assistant(t) | Rec::Synthetic(t) | Rec::ApiError(t) => (false, t),
         _ => return None,
     };
     let text: Vec<&str> =
@@ -116,6 +130,20 @@ mod classify_tests {
         assert!(matches!(classify(&dequeue), Rec::Queued(_)));
         let turn = json!({"type": "user", "message": {"content": "hello"}});
         assert!(matches!(classify(&turn), Rec::User(_)));
+    }
+
+    #[test]
+    fn synthetic_replies_stay_in_chat_but_are_not_model_work() {
+        let resumed = json!({"type": "assistant", "message": {"model": "<synthetic>",
+            "content": [{"type": "text", "text": "No response requested."}]}});
+        assert!(matches!(classify(&resumed), Rec::Synthetic(_)));
+        assert_eq!(chat(&resumed), Some((false, "No response requested.".into())));
+        let limit = json!({"type": "assistant", "isApiErrorMessage": true, "message": {"model": "<synthetic>",
+            "content": [{"type": "text", "text": "You've hit your limit"}]}});
+        assert!(matches!(classify(&limit), Rec::ApiError(_)));
+        assert_eq!(chat(&limit), Some((false, "You've hit your limit".into())));
+        let reply = json!({"type": "assistant", "message": {"model": "claude-opus-5-5", "content": "hi"}});
+        assert!(matches!(classify(&reply), Rec::Assistant(_)));
     }
 
     #[test]

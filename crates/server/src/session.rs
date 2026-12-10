@@ -525,6 +525,14 @@ impl Session<'_> {
                     self.state(SessionState::Busy);
                     self.app.speak(self.project, text);
                 }
+                Rec::Synthetic(text) if !text.trim().is_empty() => self.app.speak(self.project, text),
+                Rec::ApiError(text) => {
+                    self.busy = false;
+                    self.state(SessionState::Idle);
+                    if !text.trim().is_empty() {
+                        self.app.speak(self.project, text);
+                    }
+                }
                 Rec::TurnEnd => {
                     self.busy = false;
                     self.state(SessionState::Idle);
