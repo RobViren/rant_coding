@@ -7,7 +7,17 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import android.content.ClipData
+import android.os.Build
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.ClipEntry
+import androidx.compose.ui.platform.LocalClipboard
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -29,7 +39,6 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
@@ -153,15 +162,24 @@ private val Bubble = RoundedCornerShape(16.dp, 16.dp, 4.dp, 16.dp)
 
 @Composable
 private fun LineView(l: ChatLine) {
+    val clipboard = LocalClipboard.current
+    val haptic = LocalHapticFeedback.current
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val copy = Modifier.pointerInput(l.text) {
+        detectTapGestures(onLongPress = {
+            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+            scope.launch { clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("message", l.text))) }
+            if (Build.VERSION.SDK_INT < 33) Toast.makeText(context, "Copied", Toast.LENGTH_SHORT).show()
+        })
+    }
     if (l.user) {
         Box(Modifier.fillMaxWidth().padding(start = 48.dp), contentAlignment = Alignment.CenterEnd) {
-            SelectionContainer {
-                Text(
-                    l.text,
-                    Modifier.clip(Bubble).background(S2).border(1.dp, Line, Bubble).padding(horizontal = 14.dp, vertical = 10.dp),
-                    color = Color(0xFFE6DED6), fontSize = 15.sp, lineHeight = 22.sp,
-                )
-            }
+            Text(
+                l.text,
+                copy.clip(Bubble).background(S2).border(1.dp, Line, Bubble).padding(horizontal = 14.dp, vertical = 10.dp),
+                color = Color(0xFFE6DED6), fontSize = 15.sp, lineHeight = 22.sp,
+            )
         }
-    } else SelectionContainer { Markdown(l.text) }
+    } else Box(copy) { Markdown(l.text) }
 }
