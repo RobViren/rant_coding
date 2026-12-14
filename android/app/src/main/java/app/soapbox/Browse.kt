@@ -74,6 +74,11 @@ private const val IMAGE_MAX = 40L * 1024 * 1024
 
 private fun join(dir: String, name: String) = if (dir.isEmpty()) name else "$dir/$name"
 
+private val BREAKS = Regex("(?<=[_-])|(?<=.)(?=\\.)|(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
+
+/** Lets a name wrap only after _ or -, before a dot, and at camelCase boundaries, via zero width spaces. */
+private fun breakable(name: String) = name.replace(BREAKS, "\u200B")
+
 private fun size(n: Long) = when {
     n >= 1 shl 20 -> "%.1f MB".format(n / 1048576.0)
     n >= 1024 -> "${n / 1024} KB"
@@ -96,10 +101,14 @@ fun Browse(core: Core, project: String, close: () -> Unit) {
         }
     }
     BackHandler(onBack = up)
+    var full by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             if (path.isNotEmpty() || file != null) IconButton(up) { Ic(R.drawable.ic_arrow_back, "Back", tint = Muted) } else Spacer(Modifier.width(12.dp))
-            Text(listOf(project, path, file?.name.orEmpty()).filter { it.isNotEmpty() }.joinToString(" / "), Modifier.weight(1f).padding(vertical = 12.dp), maxLines = 1, overflow = TextOverflow.StartEllipsis, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+            Column(Modifier.weight(1f).clickable { full = !full }.padding(vertical = 12.dp)) {
+                Text(breakable(file?.name ?: path.substringAfterLast('/').ifEmpty { project }), fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                if (full) Text(breakable(listOf(project, path, file?.name.orEmpty()).filter { it.isNotEmpty() }.joinToString("/")), color = Dim, fontFamily = Mono, fontSize = 13.sp)
+            }
         }
         HorizontalDivider(color = Line)
         Box(Modifier.weight(1f)) {
@@ -139,7 +148,7 @@ private fun Listing(core: Core, project: String, path: String, state: LazyListSt
                     ext(e.name) in AUDIO -> Ic(R.drawable.ic_play_arrow, null, tint = Dim, size = 20.dp)
                     else -> Spacer(Modifier.width(20.dp))
                 }
-                Text(e.name, Modifier.padding(start = 12.dp).weight(1f).padding(vertical = 8.dp), color = if (current) Act else Ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(breakable(e.name), Modifier.padding(start = 12.dp, end = 8.dp).weight(1f).padding(vertical = 10.dp), color = if (current) Act else Ink)
                 if (!e.dir) {
                     Text(size(e.size), color = Dim, fontFamily = Mono, fontSize = 13.sp)
                     IconButton({ core.download(project, join(path, e.name)) }) { Ic(R.drawable.ic_download, "Save", tint = Muted, size = 22.dp) }
