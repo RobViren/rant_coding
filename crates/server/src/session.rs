@@ -35,6 +35,8 @@ const ENTER_DELAY: Duration = Duration::from_millis(150);
 const ENTER_RETRY: Duration = Duration::from_secs(5);
 const NEEDLE_CHARS: usize = 48;
 const CHECK: Duration = Duration::from_secs(2);
+/// How long a held turn waits on a missing input box before the app is told: a starting claude has none yet.
+const BLOCKED_GRACE: Duration = Duration::from_secs(5);
 const HEAD_BYTES: u64 = 256 * 1024;
 const HEAD_RECORDS: usize = 12;
 
@@ -269,6 +271,7 @@ struct Session<'a> {
     pending: Vec<Pending>,
     landed: Option<(TurnId, Instant)>,
     asked: bool,
+    blocked: Option<(Instant, bool)>,
     busy: bool,
     stopping: bool,
     expect_clear: bool,
@@ -309,6 +312,7 @@ async fn run(app: &Arc<App>, project: &str, mut rx: mpsc::UnboundedReceiver<Sess
         pending: Vec::new(),
         landed: None,
         asked: false,
+        blocked: None,
         busy: false,
         stopping: false,
         expect_clear: false,
@@ -403,6 +407,9 @@ impl Session<'_> {
             }
         }
         self.held.push(h);
+        if let Some((_, told)) = &mut self.blocked {
+            *told = false;
+        }
         let pane = self.app.tmux.capture(&self.name).await;
         self.dialog(Dialog::of(&pane)).await
     }
@@ -476,12 +483,32 @@ impl Session<'_> {
                 tmux.keys(&self.name, &["Escape"]).await?;
             }
             Dialog::None if !self.held.is_empty() => self.paste_held().await?,
+            Dialog::Blocked => self.report_blocked(),
             _ => {}
         }
         if d != Dialog::Permission {
             self.asked = false;
         }
+        if d != Dialog::Blocked {
+            self.blocked = None;
+        }
         Ok(())
+    }
+
+    /// An unknown popup may be a permission prompt, so it is never dismissed: held turns wait for the user to clear
+    /// it in the terminal, with no time limit.
+    fn report_blocked(&mut self) {
+        let (since, told) = self.blocked.get_or_insert((Instant::now(), false));
+        if self.held.is_empty() || *told || since.elapsed() < BLOCKED_GRACE {
+            return;
+        }
+        *told = true;
+        log!("session.blocked", project = self.project, held = self.held.len());
+        let message = format!(
+            "{}: Claude is showing a popup, open the terminal to clear it. Your turn is held and goes in once it is gone.",
+            self.project
+        );
+        self.app.broadcast(ServerMsg::Error { message });
     }
 
     async fn enter_retry(&mut self) -> std::io::Result<()> {

@@ -98,6 +98,9 @@ pub enum Dialog {
     Banner,
     /// Any other menu (survey, promo, onboarding). These only show in the terminal and swallow pasted turns.
     Other,
+    /// No recognized menu, but claude's input box is not on screen either: an unknown popup (which may well ask a
+    /// permission), or claude still drawing. Nothing may be pasted or pressed until the box is back.
+    Blocked,
 }
 
 impl Dialog {
@@ -106,14 +109,23 @@ impl Dialog {
         let tail = lines[lines.len().saturating_sub(20)..].join("\n");
         if tail.contains("Enter/Esc to close") {
             Dialog::Banner
-        } else if !tail.contains("Esc to cancel") {
+        } else if tail.contains("Esc to cancel") {
+            if tail.contains("Do you want") { Dialog::Permission } else { Dialog::Other }
+        } else if prompt_visible(&lines) {
             Dialog::None
-        } else if tail.contains("Do you want") {
-            Dialog::Permission
         } else {
-            Dialog::Other
+            Dialog::Blocked
         }
     }
+}
+
+/// Claude's input box is the bottom pair of full width rules with the `❯` prompt at column 0 right under the top
+/// one; it stays up while claude works. Menus indent their `❯` cursor and replace the box.
+fn prompt_visible(lines: &[&str]) -> bool {
+    let rule = |l: &&str| l.starts_with("──");
+    let mut rules = lines.iter().enumerate().filter(|(_, l)| rule(l)).map(|(i, _)| i).rev();
+    let (Some(bottom), Some(top)) = (rules.next(), rules.next()) else { return false };
+    bottom > top + 1 && lines[top + 1].starts_with('❯')
 }
 
 #[cfg(test)]
@@ -168,6 +180,12 @@ mod classify_tests {
 mod dialog_tests {
     use super::Dialog;
 
+    const RULE: &str = "────────────────────────────────────────────────────────────────────────────────";
+
+    fn pane(body: &str) -> String {
+        body.replace("{rule}", RULE)
+    }
+
     #[test]
     fn classifies_menus() {
         let perm = "> run it\n Bash command\n   ls -la\n Do you want to proceed?\n > 1. Yes\n   2. No\n Esc to cancel";
@@ -175,6 +193,36 @@ mod dialog_tests {
         let survey = "> asked about permission earlier\n How is Claude doing this session? (optional)\n 1: Bad  2: Fine  3: Good  0: Dismiss\n Esc to cancel";
         assert_eq!(Dialog::of(survey), Dialog::Other);
         assert_eq!(Dialog::of("Remote Control is active\n Enter/Esc to close"), Dialog::Banner);
-        assert_eq!(Dialog::of("> hello\n esc to interrupt"), Dialog::None);
+    }
+
+    #[test]
+    fn input_box_means_ready_even_while_working() {
+        let idle = pane(
+            "● The browser tools are ready.\n✻ Sautéed for 2s · done 8:28 AM\n{rule}\n❯\u{a0}\n{rule}\n  ⏵⏵ auto mode on (shift+tab to cycle)",
+        );
+        assert_eq!(Dialog::of(&idle), Dialog::None);
+        let working = pane(
+            "❯ add logging\n✻ Waiting for 2 background agents to finish\n\n{rule}\n❯\u{a0}\n{rule}\n  ⏵⏵ auto mode on · ↓ to manage\n  ● main\n  ◯ general-purpose  Running cargo test suite\n  ◯ general-purpose  Fixing the popup",
+        );
+        assert_eq!(Dialog::of(&working), Dialog::None);
+        let typed = pane("{rule}\n❯ half a thought\n  that wraps\n{rule}\n  ⏵⏵ auto mode on");
+        assert_eq!(Dialog::of(&typed), Dialog::None);
+        let survey_above_box = pane(
+            "● How is Claude doing this session? (optional)\n  1: Bad    2: Fine   3: Good   0: Dismiss\n{rule}\n❯\u{a0}\n{rule}\n  ⏵⏵ auto mode on",
+        );
+        assert_eq!(Dialog::of(&survey_above_box), Dialog::None);
+    }
+
+    #[test]
+    fn anything_else_over_the_prompt_blocks() {
+        let popup = pane(
+            "{rule}\n Teach auto mode about your environment?\n\n Auto mode works best when it knows your repos and tools.\n ❯ [x] Scan this project\n   [ ] Include shell history\n\n Enter to confirm · esc to cancel",
+        );
+        assert_eq!(Dialog::of(&popup), Dialog::Blocked);
+        let history_only =
+            pane("❯ an old turn\n● an old reply\n{rule}\n Unknown question\n ❯ 1. Yes\n   2. No\n{rule}");
+        assert_eq!(Dialog::of(&history_only), Dialog::Blocked);
+        assert_eq!(Dialog::of(""), Dialog::Blocked);
+        assert_eq!(Dialog::of("> hello\n esc to interrupt"), Dialog::Blocked);
     }
 }

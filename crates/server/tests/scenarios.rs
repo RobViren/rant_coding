@@ -471,3 +471,26 @@ async fn synthetic_replies_never_leave_a_session_busy() {
     c.send(ClientMsg::StopSession { project: "demo".into() }).await;
     c.until(20, stopped).await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn unknown_popup_holds_turn_untouched_until_cleared() {
+    let s = Server::start("popup");
+    let mut c = started(&s, &Keypair::generate().unwrap()).await;
+    let typed = |turn, text: &str| ClientMsg::TurnText { turn, project: "demo".into(), text: text.into() };
+    c.send(typed(80, "Show the popup, then add logging.")).await;
+    assert_eq!(outcome(&mut c, 80, 30).await, Outcome::Landed);
+    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    c.send(typed(81, "Add logging to the server and run the tests.")).await;
+    c.until(20, |m| matches!(m, ServerMsg::Error { message } if message.contains("popup")).then_some(())).await;
+    // Past land_timeout_secs: a held turn must not time out.
+    let early = drain(&mut c, 12).await;
+    assert!(!early.iter().any(|m| matches!(m, ServerMsg::Turn { turn: 81, .. })), "{early:?}");
+    assert_eq!(s.user_turns().len(), 1, "turn pasted into the popup");
+    std::fs::write(s.jsonl_dir("demo").join("popup_clear"), "").unwrap();
+    assert_eq!(outcome(&mut c, 81, 30).await, Outcome::Landed);
+    tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+    assert!(!s.jsonl_dir("demo").join("typed_into_popup").exists(), "keys sent to the popup");
+    let turns = s.user_turns();
+    assert_eq!(turns.len(), 2, "{turns:?}");
+    assert!(heard(&turns[1]), "{turns:?}");
+}
