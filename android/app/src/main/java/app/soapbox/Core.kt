@@ -48,6 +48,8 @@ data class ChatLine(val at: Long, val user: Boolean, val text: String)
 
 data class ChatUi(val project: String, val session: String? = null, val lines: List<ChatLine> = emptyList(), val more: Boolean = false, val loading: Boolean = true)
 
+enum class Tab { Projects, Chat, Files }
+
 data class UiState(
     val link: String = "offline",
     val servers: List<Server> = emptyList(),
@@ -74,8 +76,10 @@ data class UiState(
     val notice: String? = null,
     val noticeError: Boolean = false,
     val download: String? = null,
+    /** The current project, shown by the Chat and Files tabs: the one most recently opened. */
     val page: String? = null,
     val chat: ChatUi? = null,
+    val tab: Tab = Tab.Projects,
 )
 
 fun msg(kind: String, vararg kv: Pair<String, Any?>): String =
@@ -92,7 +96,7 @@ const val ARCHIVE_GROUP = -1L
 class Core(private val ctx: Application) {
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     val store = Store(ctx)
-    val state = MutableStateFlow(UiState(autoplay = store.autoplay, mfb = store.mfb, notify = store.notify, levels = Cue.entries.associateWith(store::level), selected = store.lastProject, collapsed = store.collapsed))
+    val state = MutableStateFlow(UiState(autoplay = store.autoplay, mfb = store.mfb, notify = store.notify, levels = Cue.entries.associateWith(store::level), selected = store.lastProject, collapsed = store.collapsed, page = store.page, chat = store.page?.let(::ChatUi)))
     val link = Link(this)
     private val clips = Clips(File(ctx.filesDir, "replies"))
     val player = Player(clips, ::refreshClips)
@@ -271,11 +275,21 @@ class Core(private val ctx: Application) {
         state.update { it.copy(selected = project) }
     }
 
-    fun openPage(project: String?) {
+    /** Makes `project` current and shows `tab`; null clears the current project and goes back to the list. */
+    fun openPage(project: String?, tab: Tab = Tab.Chat) {
+        store.page = project
         if (project != null) store.lastProject = project
-        state.update { it.copy(page = project, selected = project ?: it.selected, chat = project?.let(::ChatUi)) }
-        project?.let(::history)
-        project?.let(::seen)
+        val same = project != null && state.value.chat?.project == project
+        state.update { it.copy(page = project, selected = project ?: it.selected, chat = if (same) it.chat else project?.let(::ChatUi), tab = if (project == null) Tab.Projects else tab) }
+        if (!same) project?.let(::history)
+        if (tab == Tab.Chat) project?.let(::seen)
+        refreshClips()
+    }
+
+    fun showTab(tab: Tab) {
+        val page = state.value.page ?: return
+        state.update { it.copy(tab = tab) }
+        if (tab == Tab.Chat) seen(page)
         refreshClips()
     }
 
@@ -329,7 +343,7 @@ class Core(private val ctx: Application) {
         val active = nm.activeNotifications.filter { it.id == REPLY_NOTE }.mapNotNull { it.tag }.toSet()
         for (p in due + noted.keys) {
             val n = unplayed[p] ?: 0
-            val seen = !s.notify || p == playing || (visible && s.page == p)
+            val seen = !s.notify || p == playing || (visible && s.tab == Tab.Chat && s.page == p)
             if (seen) due.remove(p)
             when {
                 seen || n == 0 -> if (noted.remove(p) != null) nm.cancel(p, REPLY_NOTE)
@@ -364,9 +378,9 @@ class Core(private val ctx: Application) {
 
     private fun groups(a: JSONArray) = (0 until a.length()).map { a.getJSONObject(it) }.map { GroupUi(it.getLong("id"), it.getString("name"), it.getLong("color")) }
 
-    /** An open, visible project page counts as heard: its clips stop counting as unplayed, new ones included. */
+    /** A visible Chat tab counts as heard: its project's clips stop counting as unplayed, new ones included. */
     private fun refreshClips() {
-        state.value.page?.takeIf { visible }?.let { p -> clips.all().filter { it.project == p && !it.played }.forEach(clips::played) }
+        state.value.takeIf { visible && it.tab == Tab.Chat }?.page?.let { p -> clips.all().filter { it.project == p && !it.played }.forEach(clips::played) }
         state.update { s -> s.copy(clips = clips.all().map { ClipUi(it.id, it.project, it.text, it.at, it.played) }, playing = player.current, queued = player.queued) }
         notes()
     }

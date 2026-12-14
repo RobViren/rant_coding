@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
@@ -44,6 +45,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -82,7 +84,7 @@ private fun size(n: Long) = when {
 fun Browse(core: Core, project: String, close: () -> Unit) {
     var path by rememberSaveable(project) { mutableStateOf("") }
     var file by remember { mutableStateOf<Entry?>(null) }
-    val scroll = remember(project) { mutableMapOf<String, LazyListState>() }
+    val folders = rememberSaveableStateHolder()
     var clip by remember { mutableStateOf<Track?>(null) }
     DisposableEffect(Unit) { onDispose { clip?.release() } }
     val stop = { clip?.release(); clip = null }
@@ -96,14 +98,13 @@ fun Browse(core: Core, project: String, close: () -> Unit) {
     BackHandler(onBack = up)
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            IconButton(up) { Ic(R.drawable.ic_arrow_back, "Back", tint = Muted) }
-            Text(listOf(project, path, file?.name.orEmpty()).filter { it.isNotEmpty() }.joinToString(" / "), Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.StartEllipsis, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-            IconButton(close) { Ic(R.drawable.ic_close, "Close", tint = Muted) }
+            if (path.isNotEmpty() || file != null) IconButton(up) { Ic(R.drawable.ic_arrow_back, "Back", tint = Muted) } else Spacer(Modifier.width(12.dp))
+            Text(listOf(project, path, file?.name.orEmpty()).filter { it.isNotEmpty() }.joinToString(" / "), Modifier.weight(1f).padding(vertical = 12.dp), maxLines = 1, overflow = TextOverflow.StartEllipsis, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
         }
         HorizontalDivider(color = Line)
         Box(Modifier.weight(1f)) {
             val f = file
-            if (f == null) Listing(core, project, path, scroll.getOrPut(path) { LazyListState() }, clip, { path = join(path, it) }) { e ->
+            if (f == null) folders.SaveableStateProvider(path) { Listing(core, project, path, rememberLazyListState(), clip, { path = join(path, it) }) { e ->
                 val p = join(path, e.name)
                 val c = clip
                 when {
@@ -111,7 +112,7 @@ fun Browse(core: Core, project: String, close: () -> Unit) {
                     c?.path == p -> c.toggle()
                     else -> { c?.release(); clip = Track(core, project, p, e.size, video = false) }
                 }
-            } else Viewer(core, project, join(path, f.name), f)
+            } } else Viewer(core, project, join(path, f.name), f)
         }
         clip?.let { MiniPlayer(it, stop) }
     }

@@ -10,7 +10,6 @@ import androidx.compose.ui.text.font.FontWeight
 import android.content.ClipData
 import android.os.Build
 import android.widget.Toast
-import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
@@ -61,18 +60,16 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
 
-/** One project: its current session's conversation, a talk button, browse, and a typed turn box. */
+/** One project: its current session's conversation, a talk button, and a typed turn box. */
 @Composable
-fun Page(core: Core, s: UiState, name: String, browse: (String) -> Unit) {
-    BackHandler { core.openPage(null) }
+fun Page(core: Core, s: UiState, name: String) {
     val p = s.projects.find { it.name == name } ?: ProjectUi(name, false, 0, "Stopped", 0, 0)
     var draft by remember(name) { mutableStateOf(core.store.draft(name)) }
     val edit = { t: String -> draft = t; core.store.setDraft(name, t) }
     Column(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxWidth().background(S1).padding(start = 6.dp, end = 6.dp, top = 6.dp, bottom = 12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton({ core.openPage(null) }) { Ic(R.drawable.ic_arrow_back, "Back", tint = Muted) }
-                Column(Modifier.padding(start = 4.dp).weight(1f)) {
+                Column(Modifier.padding(start = 10.dp).weight(1f)) {
                     Text(name, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         StatusDot(p, s, 8.dp)
@@ -85,17 +82,7 @@ fun Page(core: Core, s: UiState, name: String, browse: (String) -> Unit) {
                     ProjectMenu(core, s, p, menu, { menu = false }, null) { core.openPage(null) }
                 }
             }
-            Row(Modifier.padding(start = 10.dp, end = 6.dp, top = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                TalkButton(core, s, p, Modifier.weight(1f), compact = true)
-                val shape = RoundedCornerShape(12.dp)
-                Row(
-                    Modifier.height(44.dp).clip(shape).background(S2).border(1.dp, Line, shape).clickable { browse(name) }.padding(horizontal = 14.dp),
-                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Ic(R.drawable.ic_folder_open, null)
-                    Text("Files", fontSize = 14.sp)
-                }
-            }
+            TalkButton(core, s, p, Modifier.padding(start = 10.dp, end = 6.dp, top = 10.dp).fillMaxWidth(), compact = true)
         }
         HorizontalDivider(color = Line)
         Messages(core, s.chat, Modifier.weight(1f).fillMaxWidth().clipToBounds())

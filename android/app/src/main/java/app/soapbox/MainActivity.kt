@@ -19,6 +19,9 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -33,6 +36,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -56,6 +60,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -166,21 +171,23 @@ private val clock = SimpleDateFormat("HH:mm", Locale.ROOT)
 
 fun Modifier.press(onLong: (() -> Unit)? = null, onClick: () -> Unit) = combinedClickable(onLongClick = onLong, onClick = onClick)
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun Screen(core: Core, s: UiState, back: () -> Unit, setNotify: (Boolean) -> Unit) {
     var settings by rememberSaveable { mutableStateOf(s.servers.isEmpty()) }
-    var browse by rememberSaveable { mutableStateOf<String?>(null) }
     var create by remember { mutableStateOf(false) }
+    val tabs = rememberSaveableStateHolder()
+    val page = s.page
+    val tab = if (page == null) Tab.Projects else s.tab
     Column(Modifier.fillMaxSize().safeDrawingPadding()) {
-        val list = !settings && browse == null && s.page == null
         val notices = @Composable {
             s.notice?.let {
                 Text(it, Modifier.fillMaxWidth().clickable { core.notice(null) }.padding(horizontal = 16.dp, vertical = 8.dp), color = if (s.noticeError) Rec else Muted, fontSize = 14.sp)
             }
             s.download?.let { Text("Downloading $it", Modifier.padding(horizontal = 16.dp, vertical = 4.dp), color = Muted, fontSize = 13.sp) }
         }
-        if (settings || browse != null || s.page == null) Column(Modifier.fillMaxWidth().background(S1)) {
-            TopBar(core, s, settings, list, setNotify, { create = true }) { settings = !settings }
+        if (settings || tab == Tab.Projects) Column(Modifier.fillMaxWidth().background(S1)) {
+            TopBar(core, s, settings, !settings, setNotify, { create = true }) { settings = !settings }
             notices()
             HorizontalDivider(color = Line)
         } else notices()
@@ -190,14 +197,18 @@ fun Screen(core: Core, s: UiState, back: () -> Unit, setNotify: (Boolean) -> Uni
                     BackHandler { settings = false }
                     Settings(core, s)
                 }
-                browse != null -> Browse(core, browse!!) { browse = null }
-                s.page != null -> Page(core, s, s.page) { browse = it }
-                else -> {
+                page == null || tab == Tab.Projects -> tabs.SaveableStateProvider("projects") {
                     BackHandler(onBack = back)
-                    Projects(core, s) { browse = it }
+                    Projects(core, s) { core.openPage(it, Tab.Files) }
                 }
+                tab == Tab.Chat -> tabs.SaveableStateProvider("chat/$page") {
+                    BackHandler { core.showTab(Tab.Projects) }
+                    Page(core, s, page)
+                }
+                else -> tabs.SaveableStateProvider("files/$page") { Browse(core, page) { core.showTab(Tab.Projects) } }
             }
         }
+        if (!settings && !WindowInsets.isImeVisible) TabBar(tab, page != null, core::showTab)
     }
     if (create) NameDialog("New project", "", "Create", { create = false }) { core.create(it) }
 }
@@ -235,6 +246,25 @@ fun TopBar(core: Core, s: UiState, settings: Boolean, toggles: Boolean, setNotif
             },
             Modifier.padding(start = 16.dp, bottom = 8.dp), fontSize = 13.sp, color = if (error) Rec else Muted,
         )
+    }
+}
+
+/** Slim icon tabs; the selected one sits on a quiet pill. Chat and Files stay disabled until a project is opened. */
+@Composable
+fun TabBar(tab: Tab, enabled: Boolean, show: (Tab) -> Unit) {
+    Row(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 4.dp)) {
+        listOf(Tab.Projects to R.drawable.ic_view_agenda, Tab.Chat to R.drawable.ic_forum, Tab.Files to R.drawable.ic_folder_open).forEach { (t, icon) ->
+            val on = t == tab
+            val usable = t == Tab.Projects || enabled
+            Box(
+                Modifier.weight(1f).height(48.dp).selectable(on, null, null, usable, Role.Tab) { show(t) },
+                contentAlignment = Alignment.Center,
+            ) {
+                Box(Modifier.size(64.dp, 32.dp).clip(CircleShape).background(if (on) S2 else Color.Transparent), contentAlignment = Alignment.Center) {
+                    Ic(icon, t.name, tint = if (on) Ink else if (usable) Muted else Off)
+                }
+            }
+        }
     }
 }
 

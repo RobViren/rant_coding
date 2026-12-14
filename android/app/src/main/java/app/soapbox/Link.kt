@@ -47,6 +47,9 @@ class Store(ctx: Context) {
     var lastProject: String?
         get() = p.getString("last", null)?.ifEmpty { null }
         set(v) = put("last", v ?: "")
+    var page: String?
+        get() = p.getString("page", null)?.ifEmpty { null }
+        set(v) = put("page", v ?: "")
     var collapsed: Set<Long>
         get() = p.getString("collapsed", "$ARCHIVE_GROUP")!!.split(',').mapNotNull { it.toLongOrNull() }.toSet()
         set(v) = put("collapsed", v.joinToString(","))
