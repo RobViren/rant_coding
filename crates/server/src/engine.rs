@@ -1,14 +1,13 @@
 use crate::config::Config;
-use hearandspeak::asr::{Asr, Parked};
-use hearandspeak::tts::{Tts, Voice};
-use hearandspeak::{Pool, Weights};
+use cohearme::{Model, Parked};
 use soapbox_proto::{ReplyId, TurnId};
+use speako::{Tts, Voice, Weights};
 use std::collections::HashMap;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Instant;
 use tokio::sync::{mpsc, oneshot};
 
-pub use hearandspeak::tts::SAMPLE_RATE as TTS_RATE;
+pub use speako::SAMPLE_RATE as TTS_RATE;
 
 pub enum AsrCmd {
     Push { turn: TurnId, rate: u32, pcm: Vec<f32> },
@@ -34,33 +33,49 @@ pub struct Engines {
 
 pub fn start(cfg: &Config, out: mpsc::UnboundedSender<TtsOut>) -> anyhow::Result<Engines> {
     let t0 = Instant::now();
-    let weights = Weights { dir: cfg.weights_dir.clone(), url: hearandspeak::weights::REPO_URL.into() };
+    let weights = Weights::at(cfg.weights_dir.clone());
     let voice = Voice::builtin(&cfg.voice).ok_or_else(|| anyhow::anyhow!("unknown voice {}", cfg.voice))?;
+    // Pool::new pins its calling thread to one core, so each pool is built on the engine thread that uses it and
+    // the caller keeps its full CPU mask.
     let (asr_tx, asr_rx) = channel();
-    let (ready_tx, ready_rx) = channel();
-    let w = weights.clone();
-    // Pool::new pins its calling thread and threads spawned from a pinned thread inherit the mask, so the pool is
-    // built on the ASR thread and everything else is spawned from here.
+    let (asr_ready, asr_up) = channel();
     std::thread::Builder::new().name("asr".into()).spawn(move || {
-        let pool = Pool::new(0);
-        match Asr::new(&w, pool.clone()) {
-            Ok(asr) => {
-                let _ = ready_tx.send(Ok(pool));
-                asr_loop(asr, asr_rx);
+        let pool = cohearme::Pool::new(0);
+        let threads = pool.n;
+        match Model::new(pool) {
+            Ok(model) => {
+                let _ = asr_ready.send(Ok(threads));
+                asr_loop(model, asr_rx);
             }
-            Err(e) => drop(ready_tx.send(Err(e))),
+            Err(e) => drop(asr_ready.send(Err(e))),
         }
     })?;
-    let pool = ready_rx.recv()??;
-    let threads = pool.n;
-    let tts = Tts::new(&weights, pool)?;
     let (tts_tx, tts_rx) = channel();
-    std::thread::Builder::new().name("tts".into()).spawn(move || tts_loop(tts, voice, tts_rx, out))?;
-    crate::log!("engines", s = format!("{:.2}", t0.elapsed().as_secs_f64()), threads = threads, voice = &cfg.voice);
+    let (tts_ready, tts_up) = channel();
+    std::thread::Builder::new().name("tts".into()).spawn(move || {
+        let pool = speako::Pool::new(0);
+        let threads = pool.n;
+        match Tts::new(&weights, pool) {
+            Ok(tts) => {
+                let _ = tts_ready.send(Ok(threads));
+                tts_loop(tts, voice, tts_rx, out);
+            }
+            Err(e) => drop(tts_ready.send(Err(e))),
+        }
+    })?;
+    let asr_threads = asr_up.recv()??;
+    let tts_threads = tts_up.recv()??;
+    crate::log!(
+        "engines",
+        s = format!("{:.2}", t0.elapsed().as_secs_f64()),
+        asr_threads = asr_threads,
+        tts_threads = tts_threads,
+        voice = &cfg.voice
+    );
     Ok(Engines { asr: asr_tx, tts: tts_tx })
 }
 
-fn asr_loop(mut asr: Asr, rx: Receiver<AsrCmd>) {
+fn asr_loop(mut asr: Model, rx: Receiver<AsrCmd>) {
     let mut open: HashMap<TurnId, (Parked, Vec<String>)> = HashMap::new();
     for cmd in rx {
         match cmd {

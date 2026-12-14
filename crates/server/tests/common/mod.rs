@@ -1,7 +1,6 @@
 use futures_util::{SinkExt, StreamExt};
-use hearandspeak::tts::{SAMPLE_RATE, Tts, Voice};
-use hearandspeak::{Pool, Weights};
 use soapbox_proto::{Channel, ClientMsg, Initiator, Keypair, Pairing, ServerMsg, pcm16};
+use speako::{Pool, Tts, Voice, Weights};
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -11,7 +10,7 @@ use tokio::net::TcpStream;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 
-pub const RATE: u32 = 16000;
+pub const RATE: u32 = speako::SAMPLE_RATE as u32;
 
 /// A server subprocess with its own HOME, XDG dirs and tmux socket under a temp dir, launching the fake claude.
 pub struct Server {
@@ -35,6 +34,7 @@ fn launch(root: &Path, name: &str) -> (Child, String) {
         .env("XDG_CONFIG_HOME", root.join("config"))
         .env("XDG_DATA_HOME", root.join("data"))
         .env("XDG_STATE_HOME", root.join("state"))
+        .env("COHEARME_MODEL_DIR", &*ASR_WEIGHTS)
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .spawn()
@@ -70,7 +70,7 @@ impl Server {
             root.join("projects"),
             fake,
             socket,
-            hearandspeak::weights::data_dir()
+            Weights::tts().dir
         );
         std::fs::create_dir_all(root.join("config/soapbox")).unwrap();
         std::fs::create_dir_all(root.join("home")).unwrap();
@@ -184,15 +184,20 @@ impl Client {
     }
 }
 
-static TTS: LazyLock<Mutex<Tts>> = LazyLock::new(|| Mutex::new(Tts::new(&Weights::tts(), Pool::new(4)).unwrap()));
+/// Fetched once in the test process, so servers with a temp HOME do not each download into their own hub cache.
+static ASR_WEIGHTS: LazyLock<PathBuf> = LazyLock::new(|| cohearme::weights::dir().unwrap());
 
-/// Spoken `text` at 16 kHz with half a second of silence either side.
+static TTS: LazyLock<Mutex<Tts>> = LazyLock::new(|| {
+    let quiet = speako::Config { log_enabled: false, ..speako::Config::load() };
+    Mutex::new(Tts::from_config(&quiet, Pool::new(4)).unwrap())
+});
+
+/// Spoken `text` at TTS rate with half a second of silence either side.
 pub fn speech(text: &str) -> Vec<f32> {
     let tts = TTS.lock().unwrap();
     let voice = Voice::builtin("am_michael").unwrap();
-    let audio: Vec<f32> = tts.speak(text, &voice, 1.0).flatten().collect();
     let mut pcm = vec![0.0; RATE as usize / 2];
-    pcm.extend(hearandspeak::resample::resample(&audio, SAMPLE_RATE as u32, RATE));
+    pcm.extend(tts.speak(text, &voice, 1.0).flatten());
     pcm.extend(vec![0.0; RATE as usize / 2]);
     pcm
 }

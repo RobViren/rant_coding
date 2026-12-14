@@ -2,16 +2,16 @@
 
 ## Speech engines
 
-Speech recognition and text to speech come from the [hearandspeak](https://crates.io/crates/hearandspeak) crate (Apache-2.0), a pure Rust reimplementation of the models below. It vendors no C or C++ libraries.
+Speech recognition comes from the [cohearme](https://crates.io/crates/cohearme) crate and text to speech from the [speako](https://crates.io/crates/speako) crate (both Apache-2.0), pure Rust implementations of the models below. They vendor no C or C++ libraries.
 
-This repository does not redistribute model weights. hearandspeak fetches them on first run from the Hugging Face repository [rodbiren/kokoro_parakeet_aio_models](https://huggingface.co/rodbiren/kokoro_parakeet_aio_models) into `$XDG_DATA_HOME/hearandspeak`.
+This repository does not redistribute model weights. On first run cohearme fetches its model from [CohereLabs/cohere-transcribe-2.0-nano](https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano) into the Hugging Face hub cache (`~/.cache/huggingface/hub`), and speako fetches its files from [rodbiren/kokoro_parakeet_aio_models](https://huggingface.co/rodbiren/kokoro_parakeet_aio_models) into `$XDG_DATA_HOME/speako`.
 
 | Component | Files | License |
 |-----------|-------|---------|
-| NVIDIA Parakeet TDT 0.6B v3, encoder linears converted to int8 | `parakeet-ultra/model.safetensors`, `parakeet-ultra/tokenizer.json` | CC-BY-4.0, NVIDIA |
+| Cohere Transcribe 2.0 nano by Cohere Labs | `model.safetensors`, `tokenizer.json` | Apache-2.0 |
 | Kokoro-82M by hexgrad | `kokoro/kokoro.bin`, `kokoro/kokoro.tsv`, `kokoro/vocab.tsv` | Apache-2.0 |
-| Kokoro voice packs `af_heart`, `am_michael`, `bf_emma`, from Kokoro-82M | built into the hearandspeak crate | Apache-2.0 |
-| English G2P data: lexicon, part of speech tagger, unknown word guesser | `hearandspeak/g2p/lexicon.bin`, `kokoro/g2p/tagger.bin`, `kokoro/g2p/guesser.bin` | not stated by hearandspeak |
+| Kokoro voice packs `af_heart`, `am_michael`, `bf_emma`, from Kokoro-82M | built into the speako crate | Apache-2.0 |
+| English G2P data: lexicon, part of speech tagger, unknown word guesser | `hearandspeak/g2p/lexicon.bin`, `kokoro/g2p/tagger.bin`, `kokoro/g2p/guesser.bin` | not stated by speako |
 
 The G2P lexicon is seeded in part from CMUdict and the misaki dictionary. The tagger uses the spaCy `en_core_web_sm` tag set.
 

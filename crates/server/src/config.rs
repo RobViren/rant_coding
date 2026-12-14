@@ -13,6 +13,7 @@ pub struct Config {
     pub remote_control: bool,
     pub tmux_socket: String,
     pub voice: String,
+    /// TTS weights (speako). ASR weights are cohearme's: COHEARME_MODEL_DIR, else the Hugging Face hub cache.
     pub weights_dir: PathBuf,
     pub partial_turn_hours: u64,
     /// How long a pasted turn may take to show in the session jsonl before it fails (time in a menu not counted).
@@ -70,7 +71,7 @@ impl Default for Config {
             remote_control: true,
             tmux_socket: "soapbox".into(),
             voice: "af_heart".into(),
-            weights_dir: hearandspeak::weights::data_dir(),
+            weights_dir: speako::weights::data_dir(),
             partial_turn_hours: 24,
             land_timeout_secs: 180,
             voice_prompt: VOICE_PROMPT.into(),
