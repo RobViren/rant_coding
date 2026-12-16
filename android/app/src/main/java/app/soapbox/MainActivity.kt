@@ -530,8 +530,9 @@ fun TalkButton(core: Core, s: UiState, p: ProjectUi, modifier: Modifier, compact
         } else Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Ic(R.drawable.ic_mic, null, tint = ink, size = if (compact) 22.dp else 28.dp)
             Text(
-                if (other) (if (compact) "In use" else "Recording ${s.recording}") else "Talk",
-                color = ink, fontWeight = FontWeight.Bold, fontSize = if (compact) 16.sp else 20.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                if (other) (if (compact) "In use" else "Another project is recording") else "Talk",
+                color = ink, fontWeight = if (other) FontWeight.Medium else FontWeight.Bold,
+                fontSize = if (other) 14.sp else if (compact) 16.sp else 20.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
         }
     }
