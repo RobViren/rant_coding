@@ -1152,9 +1152,9 @@ dependencies = [
 
 [[package]]
 name = "speako"
-version = "0.1.0"
+version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7c451091be19f6eda20a1efff673f90b5ae913e1f0384edcc553981cf948df18"
+checksum = "d262da389d92dc15f9ee7bfbfb9b5fbc8ba293f889cce2acbf4db89bf7060473"
 dependencies = [
  "fancy-regex",
  "ureq",
