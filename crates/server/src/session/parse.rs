@@ -34,7 +34,7 @@ pub fn classify(v: &Value) -> Rec {
         return Rec::Other;
     }
     match v["type"].as_str() {
-        Some("user") if v["isMeta"] != true => {
+        Some("user") if v["isMeta"] != true && v["isCompactSummary"] != true => {
             let text = text_of(&v["message"]["content"]);
             // Background task notices can be written after turn_duration, with no turn end to follow.
             let notice = v["origin"]["kind"] == "task-notification" || text.starts_with("<task-notification>");
@@ -60,6 +60,32 @@ pub fn classify(v: &Value) -> Rec {
     }
 }
 
+/// Where a compaction cut the conversation, whoever triggered it; claude keeps writing the same jsonl after it.
+pub fn is_boundary(v: &Value) -> bool {
+    v["type"] == "system" && v["subtype"] == "compact_boundary"
+}
+
+/// What a local slash command printed, from its `<local-command-stdout>` or `<local-command-stderr>` user record,
+/// with tags and terminal styling stripped.
+pub fn command_output(v: &Value) -> Option<String> {
+    if v["type"] != "user" || v["isSidechain"] == true {
+        return None;
+    }
+    let text = text_of(&v["message"]["content"]);
+    let body = text.strip_prefix("<local-command-")?.split_once('>')?.1;
+    let body = body.split("</local-command-").next().unwrap_or_default();
+    let mut out = String::new();
+    let mut chars = body.chars();
+    while let Some(c) = chars.next() {
+        if c == '\x1b' {
+            chars.by_ref().find(|c| c.is_ascii_alphabetic());
+        } else {
+            out.push(c);
+        }
+    }
+    Some(out.trim().to_string())
+}
+
 /// Typed turn text made safe for a bracketed paste: an ESC could end the paste early (ESC[201~) and turn the rest
 /// into keystrokes, so every control char goes except newline and tab, with CR and CRLF becoming newline.
 pub fn sanitize(text: &str) -> String {
@@ -77,7 +103,7 @@ pub fn chat(v: &Value) -> Option<(bool, String)> {
     let absorbed = v["type"] == "attachment" && a["type"] == "queued_command" && a["commandMode"] == "prompt";
     let (user, text) = match classify(v) {
         _ if absorbed && v["isSidechain"] != true => (true, text_of(&a["prompt"])),
-        Rec::User(t) if v["isCompactSummary"] != true => (true, t),
+        Rec::User(t) => (true, t),
         Rec::Assistant(t) | Rec::Synthetic(t) | Rec::ApiError(t) => (false, t),
         _ => return None,
     };
@@ -130,7 +156,7 @@ fn prompt_visible(lines: &[&str]) -> bool {
 
 #[cfg(test)]
 mod classify_tests {
-    use super::{Rec, chat, classify, sanitize};
+    use super::{Rec, chat, classify, command_output, sanitize};
     use serde_json::json;
 
     #[test]
@@ -156,6 +182,20 @@ mod classify_tests {
         assert_eq!(chat(&limit), Some((false, "You've hit your limit".into())));
         let reply = json!({"type": "assistant", "message": {"model": "claude-opus-5-5", "content": "hi"}});
         assert!(matches!(classify(&reply), Rec::Assistant(_)));
+    }
+
+    #[test]
+    fn compaction_records_are_neither_turns_nor_chat() {
+        let summary = json!({"type": "user", "isCompactSummary": true, "isVisibleInTranscriptOnly": true,
+            "message": {"content": "This session is being continued from a previous conversation."}});
+        assert!(matches!(classify(&summary), Rec::Other));
+        assert_eq!(chat(&summary), None);
+        let done = json!({"type": "user", "message": {"content":
+            "<local-command-stdout>\u{1b}[2mCompacted (ctrl+o to see full summary)\u{1b}[22m</local-command-stdout>"}});
+        assert_eq!(command_output(&done).as_deref(), Some("Compacted (ctrl+o to see full summary)"));
+        assert!(matches!(classify(&done), Rec::Other));
+        let turn = json!({"type": "user", "message": {"content": "hello"}});
+        assert_eq!(command_output(&turn), None);
     }
 
     #[test]

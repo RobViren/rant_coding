@@ -3,7 +3,8 @@
 # shows a tool approval menu after the record and waits for an answer line before replying, "limit" answers with a
 # usage limit error and no turn_duration (as claude 2.1.340 does), "popup" then covers the input box with an unknown
 # popup until the test creates popup_clear in the jsonl dir, noting typed_into_popup if anything was typed meanwhile. A resume of a file with no user record writes claude's
-# synthetic "No response requested." reply, also with no turn_duration.
+# synthetic "No response requested." reply, also with no turn_duration. /compact writes the records claude 2.1.347
+# writes into the same jsonl (boundary, summary, command, "Compacted"), or a stderr failure while compact_fail exists.
 id=""
 resume=""
 while [ $# -gt 0 ]; do
@@ -37,6 +38,19 @@ while IFS= read -r line; do
   if [ "$line" = "/clear" ]; then
     id=$(cat /proc/sys/kernel/random/uuid); f="$dir/$id.jsonl"; start
     printf '{"type":"user","isSidechain":false,"message":{"role":"user","content":"<command-name>/clear</command-name>\\n<command-message>clear</command-message>"},"sessionId":"%s"}\n' "$id" >> "$f"
+    continue
+  fi
+  if [ "$line" = "/compact" ]; then
+    sleep 2
+    if [ -e "$dir/compact_fail" ]; then
+      printf '{"type":"user","isSidechain":false,"message":{"role":"user","content":"<local-command-stderr>Error: Not enough messages to compact.</local-command-stderr>"},"sessionId":"%s"}\n' "$id" >> "$f"
+      continue
+    fi
+    printf '{"parentUuid":null,"isSidechain":false,"type":"system","subtype":"compact_boundary","content":"Conversation compacted","compactMetadata":{"trigger":"manual","preTokens":23052,"postTokens":4100},"sessionId":"%s"}\n' "$id" >> "$f"
+    printf '{"type":"user","isSidechain":false,"isCompactSummary":true,"isVisibleInTranscriptOnly":true,"message":{"role":"user","content":"This session is being continued from a previous conversation. Summary: logging was added."},"sessionId":"%s"}\n' "$id" >> "$f"
+    printf '{"type":"user","isSidechain":false,"isMeta":true,"message":{"role":"user","content":"<local-command-caveat>Caveat: run locally.</local-command-caveat>"},"sessionId":"%s"}\n' "$id" >> "$f"
+    printf '{"type":"user","isSidechain":false,"message":{"role":"user","content":"<command-name>/compact</command-name>\\n<command-message>compact</command-message>"},"sessionId":"%s"}\n' "$id" >> "$f"
+    printf '{"type":"user","isSidechain":false,"message":{"role":"user","content":"<local-command-stdout>\\u001b[2mCompacted (ctrl+o to see full summary)\\u001b[22m</local-command-stdout>"},"sessionId":"%s"}\n' "$id" >> "$f"
     continue
   fi
   lower=${line,,}

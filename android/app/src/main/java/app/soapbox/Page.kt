@@ -129,9 +129,15 @@ private fun Messages(core: Core, chat: ChatUi?, jump: Long, modifier: Modifier) 
     val away by remember { derivedStateOf { list.firstVisibleItemIndex > 1 } }
     val scope = rememberCoroutineScope()
     Box(modifier) {
+        // The server marks a compacted session as `<id>@<offset>`, with a marker line at that offset.
+        val compactedAt = chat?.session?.substringAfterLast('@', "")?.toLongOrNull()
         LazyColumn(Modifier.fillMaxSize(), list, PaddingValues(horizontal = 16.dp, vertical = 14.dp), reverseLayout = true, verticalArrangement = Arrangement.spacedBy(12.dp)) {
             itemsIndexed(lines, key = { _, l -> l.at }) { i, l ->
-                val older = lines.getOrNull(i + 1)
+                if (!l.user && l.at == compactedAt) {
+                    CompactedMark()
+                    return@itemsIndexed
+                }
+                val older = lines.getOrNull(i + 1)?.takeIf { it.user || it.at != compactedAt }
                 Column {
                     if (older != null && l.user) Spacer(Modifier.height(12.dp))
                     if (older != null && !l.user && !older.user) HorizontalDivider(Modifier.padding(bottom = 12.dp).width(40.dp), color = Line)
@@ -156,6 +162,15 @@ private fun Messages(core: Core, chat: ChatUi?, jump: Long, modifier: Modifier) 
 }
 
 private val Bubble = RoundedCornerShape(16.dp, 16.dp, 4.dp, 16.dp)
+
+@Composable
+private fun CompactedMark() {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        HorizontalDivider(Modifier.weight(1f), color = Line)
+        Text("Compacted", Modifier.padding(horizontal = 12.dp), color = Dim, fontSize = 13.sp)
+        HorizontalDivider(Modifier.weight(1f), color = Line)
+    }
+}
 
 @Composable
 private fun LineView(l: ChatLine) {

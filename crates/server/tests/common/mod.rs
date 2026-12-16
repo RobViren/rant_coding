@@ -109,7 +109,8 @@ impl Server {
                 for line in std::fs::read_to_string(f.path()).unwrap_or_default().lines() {
                     let v: serde_json::Value = serde_json::from_str(line).unwrap();
                     let text = v["message"]["content"].as_str().unwrap_or_default();
-                    if v["type"] == "user" && !text.starts_with("<command-name>") {
+                    let local = text.starts_with("<command-name>") || text.starts_with("<local-command");
+                    if v["type"] == "user" && !local && v["isCompactSummary"] != true && v["isMeta"] != true {
                         out.push(v["message"]["content"].as_str().unwrap_or_default().to_string());
                     }
                 }

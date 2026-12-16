@@ -1,7 +1,7 @@
 use crate::app::App;
 use crate::config::{uuid_v4, write_atomic};
 use crate::projects::{self, jsonl_dir};
-use parse::{Dialog, Rec, chat, classify, text_of};
+use parse::{Dialog, Rec, chat, classify, command_output, is_boundary, text_of};
 use serde_json::Value;
 use soapbox_proto::{ChatMsg, Outcome, ServerMsg, SessionState, TurnId};
 use std::collections::HashSet;
@@ -29,6 +29,7 @@ pub enum SessionCmd {
         done: oneshot::Sender<()>,
     },
     Clear,
+    Compact,
 }
 
 const ENTER_DELAY: Duration = Duration::from_millis(150);
@@ -39,6 +40,9 @@ const CHECK: Duration = Duration::from_secs(2);
 const BLOCKED_GRACE: Duration = Duration::from_secs(5);
 const HEAD_BYTES: u64 = 256 * 1024;
 const HEAD_RECORDS: usize = 12;
+/// How long a compaction may run once claude is otherwise idle before the app is told it never finished.
+const COMPACT_TIMEOUT: Duration = Duration::from_secs(15 * 60);
+const COMPACTED: &str = "Compacted";
 
 pub fn tmux_name(project: &str) -> String {
     let safe: String = project.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' }).collect();
@@ -115,7 +119,7 @@ fn records(base: u64, buf: &[u8]) -> Vec<(u64, Value)> {
 const HISTORY_READ: u64 = 256 * 1024;
 
 /// Up to `want` chat messages starting before byte `before`, oldest first, read backwards so paging a long session
-/// stays cheap; the bool says older ones may remain.
+/// stays cheap; the bool says older ones may remain. A compaction boundary ends the page with its marker on top.
 pub fn history(file: &Path, before: u64, want: usize) -> (Vec<ChatMsg>, bool) {
     let mut out = Vec::new();
     let Ok(mut f) = std::fs::File::open(file) else { return (out, false) };
@@ -135,6 +139,11 @@ pub fn history(file: &Path, before: u64, want: usize) -> (Vec<ChatMsg>, bool) {
             None => buf.len(),
         };
         for (at, v) in records(start + cut as u64, &buf[cut..]).into_iter().rev() {
+            if is_boundary(&v) {
+                out.push(marker(at));
+                out.reverse();
+                return (out, false);
+            }
             if let Some((user, text)) = chat(&v) {
                 out.push(ChatMsg { at, user, text });
                 if out.len() == want {
@@ -162,6 +171,42 @@ pub fn session_id(file: &Path) -> String {
     file.file_stem().unwrap_or_default().to_string_lossy().into()
 }
 
+fn marker(at: u64) -> ChatMsg {
+    ChatMsg { at, user: false, text: COMPACTED.into() }
+}
+
+/// The session as the chat view knows it: the jsonl id, plus `@offset` of the latest compaction boundary, so a
+/// client drops what it holds from before a compaction just as it does after a /clear. The marker line sits at
+/// that offset.
+pub fn chat_session(file: &Path, boundary: Option<u64>) -> String {
+    let id = session_id(file);
+    match boundary {
+        Some(at) => format!("{id}@{at}"),
+        None => id,
+    }
+}
+
+/// Offset of the latest compaction boundary in the file.
+pub fn compacted_at(file: &Path) -> Option<u64> {
+    let buf = std::fs::read(file).ok()?;
+    let needle = b"\"compact_boundary\"";
+    let mut end = buf.len();
+    for l in buf.rsplit(|&b| b == b'\n') {
+        let start = end - l.len();
+        if l.windows(needle.len()).any(|w| w == needle)
+            && serde_json::from_slice::<Value>(l).is_ok_and(|v| is_boundary(&v))
+        {
+            return Some(start as u64);
+        }
+        end = start.saturating_sub(1);
+    }
+    None
+}
+
+fn post_tokens(boundary: &Value) -> u64 {
+    boundary["compactMetadata"]["postTokens"].as_u64().unwrap_or(0)
+}
+
 /// Context window tokens from a main chain assistant record's usage.
 fn context(v: &Value) -> Option<u64> {
     let u = &v["message"]["usage"];
@@ -179,7 +224,10 @@ fn seed_context(file: &Path, upto: u64) -> u64 {
     if let Ok(f) = std::fs::File::open(file) {
         let _ = f.take(upto).read_to_end(&mut buf);
     }
-    buf.rsplit(|&b| b == b'\n').filter_map(|l| serde_json::from_slice(l).ok()).find_map(|v| context(&v)).unwrap_or(0)
+    buf.rsplit(|&b| b == b'\n')
+        .filter_map(|l| serde_json::from_slice(l).ok())
+        .find_map(|v| if is_boundary(&v) { Some(post_tokens(&v)) } else { context(&v) })
+        .unwrap_or(0)
 }
 
 fn jsonl_names(dir: &Path) -> HashSet<String> {
@@ -275,6 +323,9 @@ struct Session<'a> {
     busy: bool,
     stopping: bool,
     expect_clear: bool,
+    /// Deadline of the compaction we asked for, until its boundary (or its failure output) lands.
+    compacting: Option<Instant>,
+    boundary: Option<u64>,
 }
 
 async fn run(app: &Arc<App>, project: &str, mut rx: mpsc::UnboundedReceiver<SessionCmd>) -> std::io::Result<()> {
@@ -299,6 +350,7 @@ async fn run(app: &Arc<App>, project: &str, mut rx: mpsc::UnboundedReceiver<Sess
     // Offset is taken before anything else can happen: a resumed claude may finish an interrupted reply at once.
     let tail = Tail::new(file);
     app.set_context(project, seed_context(&tail.file, tail.offset));
+    let boundary = compacted_at(&tail.file);
     app.set_state(project, SessionState::Idle);
     let mut s = Session {
         app,
@@ -316,6 +368,8 @@ async fn run(app: &Arc<App>, project: &str, mut rx: mpsc::UnboundedReceiver<Sess
         busy: false,
         stopping: false,
         expect_clear: false,
+        compacting: None,
+        boundary,
     };
     if !adopted {
         sleep(Duration::from_millis(1500)).await;
@@ -332,12 +386,18 @@ async fn run(app: &Arc<App>, project: &str, mut rx: mpsc::UnboundedReceiver<Sess
                 }
                 // Idle /clear leaves no mark in the old jsonl; the new file is picked up by follow.
                 Some(SessionCmd::Clear) => {
-                    app.tmux.literal(&s.name, "/clear").await?;
-                    sleep(ENTER_DELAY).await;
-                    app.tmux.keys(&s.name, &["Enter"]).await?;
-                    s.expect_clear = true;
-                    app.set_context(project, 0);
-                    log!("session.clear", project = project);
+                    if s.command("/clear").await? {
+                        s.expect_clear = true;
+                        app.set_context(project, 0);
+                        log!("session.clear", project = project);
+                    }
+                }
+                Some(SessionCmd::Compact) => {
+                    if s.compacting.is_none() && s.command("/compact").await? {
+                        s.compacting = Some(Instant::now() + COMPACT_TIMEOUT);
+                        s.state(SessionState::Busy);
+                        log!("session.compact", project = project);
+                    }
                 }
                 Some(SessionCmd::Stop { done }) => {
                     let _ = done.send(());
@@ -360,6 +420,7 @@ async fn run(app: &Arc<App>, project: &str, mut rx: mpsc::UnboundedReceiver<Sess
                 for p in s.pending.extract_if(.., |p| p.due < Instant::now()) {
                     let _ = p.done.send(Outcome::Error("turn never appeared in the session".into()));
                 }
+                s.compact_check();
                 if n.is_multiple_of(10) {
                     if !app.tmux.has(&s.name).await {
                         return Ok(());
@@ -384,11 +445,52 @@ fn mtime(f: &Path) -> std::time::SystemTime {
 
 impl Session<'_> {
     fn state(&self, s: SessionState) {
-        self.app.set_state(self.project, if self.stopping { SessionState::Stopping } else { s });
+        let s = match s {
+            _ if self.stopping => SessionState::Stopping,
+            SessionState::Idle if self.compacting.is_some() => SessionState::Busy,
+            s => s,
+        };
+        self.app.set_state(self.project, s);
     }
 
     fn idle(&self, pane: &str) -> bool {
-        !self.busy && self.held.is_empty() && self.pending.is_empty() && !working(pane)
+        !self.busy && self.compacting.is_none() && self.held.is_empty() && self.pending.is_empty() && !working(pane)
+    }
+
+    /// Types a slash command, under the same rule as a held turn: only onto claude's own input box, never into a
+    /// menu or an unknown popup, where its Enter could answer a permission prompt.
+    async fn command(&self, cmd: &str) -> std::io::Result<bool> {
+        let tmux = &self.app.tmux;
+        if Dialog::of(&tmux.capture(&self.name).await) != Dialog::None {
+            log!("session.cmd_blocked", project = self.project, cmd = cmd);
+            let message = format!(
+                "{}: Claude is showing a popup, open the terminal to clear it, then try {cmd} again.",
+                self.project
+            );
+            self.app.broadcast(ServerMsg::Error { message });
+            return Ok(false);
+        }
+        tmux.literal(&self.name, cmd).await?;
+        sleep(ENTER_DELAY).await;
+        tmux.keys(&self.name, &["Enter"]).await?;
+        Ok(true)
+    }
+
+    /// A /compact sent while claude works is queued behind the turn, so its clock only runs once claude is idle.
+    fn compact_check(&mut self) {
+        let Some(due) = self.compacting else { return };
+        if self.busy {
+            self.compacting = Some(Instant::now() + COMPACT_TIMEOUT);
+        } else if due < Instant::now() {
+            self.compact_failed("it never finished".into());
+        }
+    }
+
+    fn compact_failed(&mut self, why: String) {
+        self.compacting = None;
+        log!("session.compact_fail", project = self.project, why = &why);
+        self.app.broadcast(ServerMsg::Error { message: format!("{}: compaction failed: {why}", self.project) });
+        self.state(if self.busy { SessionState::Busy } else { SessionState::Idle });
     }
 
     async fn deliver(&mut self, h: Held, repaste: bool) -> std::io::Result<()> {
@@ -527,8 +629,29 @@ impl Session<'_> {
 
     fn read(&mut self) {
         for (at, v) in self.tail.read() {
+            if is_boundary(&v) {
+                self.boundary = Some(at);
+                let post = post_tokens(&v);
+                log!(
+                    "session.compacted",
+                    project = self.project,
+                    trigger = v["compactMetadata"]["trigger"].as_str().unwrap_or("?"),
+                    post = post
+                );
+                self.app.set_context(self.project, post);
+                let session = chat_session(&self.tail.file, self.boundary);
+                self.app.broadcast(ServerMsg::Chat { project: self.project.into(), session, message: marker(at) });
+                self.compacting = None;
+                self.state(if self.busy { SessionState::Busy } else { SessionState::Idle });
+            }
+            if self.compacting.is_some()
+                && let Some(out) = command_output(&v)
+                && !out.starts_with(COMPACTED)
+            {
+                self.compact_failed(out);
+            }
             if let Some((user, text)) = chat(&v) {
-                let (project, session) = (self.project.into(), session_id(&self.tail.file));
+                let (project, session) = (self.project.into(), chat_session(&self.tail.file, self.boundary));
                 self.app.broadcast(ServerMsg::Chat { project, session, message: ChatMsg { at, user, text } });
             }
             if let Some(tokens) = context(&v) {
@@ -593,6 +716,7 @@ impl Session<'_> {
             log!("session.follow", project = self.project, file = &f);
             self.tail = Tail { file: self.dir.join(&f), offset: 0, partial: Vec::new() };
             self.expect_clear = false;
+            self.boundary = None;
             self.app.set_context(self.project, 0);
             write_atomic(&self.id_file, f.trim_end_matches(".jsonl").as_bytes())?;
             break;

@@ -1,6 +1,6 @@
 use crate::app::{App, Outbox};
 use crate::projects;
-use crate::session;
+use crate::session::{self, SessionCmd};
 use crate::turn::TurnCmd;
 use anyhow::{bail, ensure};
 use axum::extract::State;
@@ -116,7 +116,8 @@ async fn handle(app: &Arc<App>, msg: ClientMsg, to: &Outbox) {
         ClientMsg::History { project, before } => match session::current(app, &project) {
             Ok(file) => {
                 let (messages, more) = session::history(&file, before, HISTORY_PAGE);
-                reply(ServerMsg::History { project, session: session::session_id(&file), before, messages, more })
+                let session = session::chat_session(&file, session::compacted_at(&file));
+                reply(ServerMsg::History { project, session, before, messages, more })
             }
             Err(e) => fail(e),
         },
@@ -134,7 +135,8 @@ async fn handle(app: &Arc<App>, msg: ClientMsg, to: &Outbox) {
                 Err(e) => fail(e),
             }
         }
-        ClientMsg::ClearContext { project } => app.clear_context(&project).unwrap_or_else(fail),
+        ClientMsg::ClearContext { project } => app.session_cmd(&project, SessionCmd::Clear).unwrap_or_else(fail),
+        ClientMsg::CompactContext { project } => app.session_cmd(&project, SessionCmd::Compact).unwrap_or_else(fail),
         ClientMsg::SaveGroup { group } => app.save_group(group).unwrap_or_else(fail),
         ClientMsg::DeleteGroup { id } => app.delete_group(id).unwrap_or_else(fail),
         ClientMsg::MoveProject { project, group } => app.move_project(&project, group).unwrap_or_else(fail),

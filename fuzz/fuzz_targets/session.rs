@@ -17,6 +17,7 @@ fuzz_target!(|data: &[u8]| {
             parse::Rec::TurnEnd | parse::Rec::Other => {}
         }
         black_box(parse::chat(&v));
+        black_box((parse::command_output(&v), parse::is_boundary(&v)));
     }
     black_box(parse::Dialog::of(&String::from_utf8_lossy(data)));
 });

@@ -1,7 +1,7 @@
 mod common;
 
 use common::{Client, Server, chunk_msg, chunks, speech};
-use soapbox_proto::{ClientMsg, Group, Keypair, Outcome, ServerMsg, SessionState};
+use soapbox_proto::{ChatMsg, ClientMsg, Group, Keypair, Outcome, ServerMsg, SessionState};
 use std::collections::BTreeSet;
 
 const CONTEXT: u64 = 12 + 20000 + 3000 + 40;
@@ -493,4 +493,80 @@ async fn unknown_popup_holds_turn_untouched_until_cleared() {
     let turns = s.user_turns();
     assert_eq!(turns.len(), 2, "{turns:?}");
     assert!(heard(&turns[1]), "{turns:?}");
+}
+
+async fn newest(c: &mut Client) -> (String, Vec<ChatMsg>, bool) {
+    c.send(ClientMsg::History { project: "demo".into(), before: u64::MAX }).await;
+    c.until(10, |m| match m {
+        ServerMsg::History { session, messages, more, .. } => Some((session.clone(), messages.clone(), *more)),
+        _ => None,
+    })
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn compaction_restarts_the_chat_from_its_boundary_whoever_runs_it() {
+    let s = Server::start("compact");
+    let mut c = started(&s, &Keypair::generate().unwrap()).await;
+    c.send(ClientMsg::History { project: "demo".into(), before: u64::MAX }).await;
+    let typed = |turn, text: &str| ClientMsg::TurnText { turn, project: "demo".into(), text: text.into() };
+    for turn in 90..92 {
+        c.send(typed(turn, &format!("Turn {turn}: add logging."))).await;
+        assert_eq!(outcome(&mut c, turn, 30).await, Outcome::Landed);
+        said(&mut c, "heard").await;
+    }
+    let (before, lines, _) = newest(&mut c).await;
+    assert_eq!(lines.len(), 4);
+    let id = before.clone();
+
+    c.send(ClientMsg::CompactContext { project: "demo".into() }).await;
+    c.until(10, |m| matches!(m, ServerMsg::Project(p) if p.session == SessionState::Busy).then_some(())).await;
+    let (session, mark) = c
+        .until(20, |m| match m {
+            ServerMsg::Chat { session, message, .. } => Some((session.clone(), message.clone())),
+            _ => None,
+        })
+        .await;
+    assert!(session.starts_with(&format!("{id}@")) && !mark.user && mark.text == "Compacted", "{session} {mark:?}");
+    c.until(10, |m| {
+        matches!(m, ServerMsg::Project(p) if p.session == SessionState::Idle && p.context == 4100).then_some(())
+    })
+    .await;
+    assert_eq!(newest(&mut c).await, (session.clone(), vec![mark.clone()], false));
+
+    c.send(typed(92, "Turn 92: run the tests.")).await;
+    assert_eq!(outcome(&mut c, 92, 30).await, Outcome::Landed);
+    said(&mut c, "heard").await;
+    let (now, lines, more) = newest(&mut c).await;
+    assert!(now == session && !more && lines.len() == 3 && lines[0] == mark, "{lines:?}");
+    assert_eq!(s.user_turns().len(), 3);
+
+    s.tmux(&["send-keys", "-t", "=sb-demo:", "/compact", "Enter"]);
+    let typed_mark = c
+        .until(20, |m| match m {
+            ServerMsg::Chat { session: t, message, .. } if *t != session && message.text == "Compacted" => {
+                Some(message.clone())
+            }
+            _ => None,
+        })
+        .await;
+    let (latest, lines, _) = newest(&mut c).await;
+    assert!(latest.starts_with(&format!("{id}@")) && lines == vec![typed_mark]);
+
+    std::fs::write(s.jsonl_dir("demo").join("compact_fail"), "").unwrap();
+    c.send(ClientMsg::CompactContext { project: "demo".into() }).await;
+    c.until(20, |m| matches!(m, ServerMsg::Error { message } if message.contains("Not enough messages")).then_some(()))
+        .await;
+    c.until(10, |m| matches!(m, ServerMsg::Project(p) if p.session == SessionState::Idle).then_some(())).await;
+
+    let stopped =
+        |m: &ServerMsg| matches!(m, ServerMsg::Project(p) if p.session == SessionState::Stopped).then_some(());
+    c.send(ClientMsg::StopSession { project: "demo".into() }).await;
+    c.until(20, stopped).await;
+    c.send(ClientMsg::StartSession { project: "demo".into() }).await;
+    c.until(20, |m| {
+        matches!(m, ServerMsg::Project(p) if p.session == SessionState::Idle && p.context == 4100).then_some(())
+    })
+    .await;
+    assert_eq!(newest(&mut c).await.0, latest, "resume picked another session");
 }

@@ -173,6 +173,10 @@ pub enum ClientMsg {
     Speech {
         on: Option<bool>,
     },
+    /// Sends /compact into the running session, which shows busy until the compaction lands in its jsonl.
+    CompactContext {
+        project: String,
+    },
 }
 
 /// Reply audio is mono PCM16 little endian at `rate`, one frame per sentence group, `text` set on index 0 only.
@@ -230,7 +234,8 @@ pub enum ServerMsg {
         message: String,
     },
     Keepalive,
-    /// `messages` oldest first; `more` when older ones may exist. `session` changes after a /clear.
+    /// `messages` oldest first; `more` when older ones may exist. `session` changes after a /clear and after a
+    /// compaction (`<id>@<offset>`); a compacted session's history starts with a "Compacted" line at that offset.
     History {
         project: String,
         session: String,

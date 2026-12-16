@@ -451,7 +451,10 @@ fun ProjectMenu(core: Core, s: UiState, p: ProjectUi, open: Boolean, close: () -
             core.archive(p.name, true)
             archived()
         }
-        if (p.session != "Stopped") risky("Clear context", Rec) { core.clearContext(p.name) }
+        if (p.session != "Stopped") {
+            risky("Compact context", Color.Unspecified) { core.compactContext(p.name) }
+            risky("Clear context", Rec) { core.clearContext(p.name) }
+        }
     }
     if (moving) MoveDialog(core, s, p) { moving = false }
     confirm?.let { (label, color, f) ->

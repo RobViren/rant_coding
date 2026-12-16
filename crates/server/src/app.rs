@@ -99,9 +99,10 @@ impl App {
         Ok(())
     }
 
-    pub fn clear_context(&self, project: &str) -> std::io::Result<()> {
+    /// Clear or Compact for a running session.
+    pub fn session_cmd(&self, project: &str, cmd: SessionCmd) -> std::io::Result<()> {
         let tx = self.sessions.lock().unwrap().get(project).cloned();
-        tx.and_then(|tx| tx.send(SessionCmd::Clear).ok())
+        tx.and_then(|tx| tx.send(cmd).ok())
             .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotConnected, "session not running"))
     }
 

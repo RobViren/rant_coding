@@ -643,6 +643,7 @@ class Core(private val ctx: Application) {
     }
 
     fun clearContext(p: String) = send(msg("ClearContext", "project" to p))
+    fun compactContext(p: String) = send(msg("CompactContext", "project" to p))
     fun archive(p: String, archived: Boolean) = send(msg("ArchiveProject", "name" to p, "archived" to archived))
     fun create(p: String) = send(msg("CreateProject", "name" to p))
     fun move(p: String, group: Long) = send(msg("MoveProject", "project" to p, "group" to group))
