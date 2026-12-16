@@ -16,6 +16,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.LinkedBlockingDeque
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
+import kotlin.math.log10
 import kotlin.math.pow
 
 private fun track(rate: Int, usage: Int, bytes: Int, mode: Int): AudioTrack = AudioTrack.Builder()
@@ -271,40 +272,109 @@ class Player(private val clips: Clips, private val changed: () -> Unit) {
     }
 }
 
-/** Captures mono PCM16 into numbered 2.5 s chunk files written via rename, so a crash leaves only whole chunks. */
-class Recorder(private val dir: File, private val am: AudioManager, private val onChunk: (Int) -> Unit, private val onEnd: (Int) -> Unit) {
+/**
+ * Captures mono PCM16 into numbered 2.5 s chunk files written via rename, so a crash leaves only whole chunks.
+ * close() and reopen() swap the AudioRecord under a running turn (the route is being rebuilt) without breaking the
+ * chunk sequence. probe() reports on the next PROBE_FRAMES 100 ms frames: how many were digital silence.
+ */
+class Recorder(
+    private val dir: File,
+    private val am: AudioManager,
+    private val onChunk: (Int) -> Unit,
+    private val onEnd: (Int) -> Unit,
+    private val onProbe: (dead: Boolean, silent: Int, maxDb: Int) -> Unit,
+) {
     @Volatile private var stop = false
     @Volatile private var discard = false
+    @Volatile private var closed = false
+    @Volatile private var gen = 0
+    @Volatile private var armed = false
+    @Volatile private var probeSeq = 0
+    private var rate = 0
     private lateinit var worker: Thread
 
     @SuppressLint("MissingPermission")
-    fun start() {
-        val sco = am.getDevices(AudioManager.GET_DEVICES_INPUTS).any { it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO }
-        val rate = if (sco) 16000 else 48000
-        File(dir, "rate").writeText("$rate")
+    private fun open(): AudioRecord {
         val min = AudioRecord.getMinBufferSize(rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
         val rec = AudioRecord(MediaRecorder.AudioSource.VOICE_COMMUNICATION, rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, maxOf(min, rate))
         if (rec.state != AudioRecord.STATE_INITIALIZED) {
             rec.release()
             error("microphone unavailable")
         }
+        return rec
+    }
+
+    fun start() {
+        val sco = am.getDevices(AudioManager.GET_DEVICES_INPUTS).any { it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO }
+        rate = if (sco) 16000 else 48000
+        File(dir, "rate").writeText("$rate")
+        val first = open()
         Logx.line("rec.start", "rate" to rate, "sco" to sco)
         worker = thread(name = "recorder") {
             val chunk = ByteArray(rate * 5)
             var fill = 0
             var index = 0
-            rec.startRecording()
+            var rec: AudioRecord? = first.apply { startRecording() }
+            var recGen = gen
+            val frame = rate / 10
+            var seen = 0
+            var left = 0
+            var frameN = 0
+            var frameSq = 0.0
+            var silent = 0
+            var maxDb = -120.0
             while (!stop) {
+                if (rec != null && (closed || recGen != gen)) {
+                    rec.stop()
+                    rec.release()
+                    rec = null
+                }
+                if (closed) {
+                    Thread.sleep(20)
+                    continue
+                }
+                if (rec == null) {
+                    recGen = gen
+                    rec = runCatching { open() }.onFailure { Logx.line("rec.err", "err" to it.message?.replace(' ', '_')) }.getOrNull()
+                    if (rec == null) {
+                        closed = true
+                        onProbe(true, PROBE_FRAMES, -120)
+                        continue
+                    }
+                    rec.startRecording()
+                }
                 val n = rec.read(chunk, fill, minOf(chunk.size - fill, 3200))
                 if (n < 0) break
+                if (probeSeq != seen) {
+                    seen = probeSeq
+                    left = if (armed) PROBE_FRAMES else 0
+                    frameN = 0; frameSq = 0.0; silent = 0; maxDb = -120.0
+                }
+                if (left > 0) {
+                    var i = fill
+                    while (i + 1 < fill + n && left > 0) {
+                        val v = ((chunk[i + 1].toInt() shl 8) or (chunk[i].toInt() and 0xff)).toDouble()
+                        frameSq += v * v
+                        i += 2
+                        if (++frameN < frame) continue
+                        val db = 10 * log10(frameSq / frame / (32768.0 * 32768.0) + 1e-12)
+                        maxDb = maxOf(maxDb, db)
+                        if (db < SILENT_DB) silent++
+                        frameN = 0; frameSq = 0.0
+                        if (--left == 0) {
+                            armed = false
+                            onProbe(silent >= DEAD_FRAMES, silent, maxDb.toInt())
+                        }
+                    }
+                }
                 fill += n
                 if (fill == chunk.size) {
                     save(index++, chunk, fill)
                     fill = 0
                 }
             }
-            rec.stop()
-            rec.release()
+            rec?.stop()
+            rec?.release()
             if (discard) return@thread
             if (fill > 0) save(index++, chunk, fill)
             File(dir, "end").writeText("$index")
@@ -320,10 +390,37 @@ class Recorder(private val dir: File, private val am: AudioManager, private val 
         onChunk(i)
     }
 
+    fun probe() {
+        armed = true
+        probeSeq++
+    }
+
+    fun close() {
+        armed = false
+        probeSeq++
+        closed = true
+    }
+
+    fun reopen() {
+        if (!closed) return
+        gen++
+        closed = false
+    }
+
     fun end(discard: Boolean) {
         this.discard = discard
         stop = true
     }
 
     fun join() = worker.join()
+
+    companion object {
+        /**
+         * A live headset route never goes this quiet: across 137 kept turns its gated silence sits near -89 dBFS and
+         * no 2 s window had more than one frame under -95. A dead route (zeros) averaged -98 over a whole turn.
+         */
+        const val SILENT_DB = -95.0
+        const val PROBE_FRAMES = 20
+        const val DEAD_FRAMES = 15
+    }
 }

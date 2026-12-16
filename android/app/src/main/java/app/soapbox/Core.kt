@@ -121,6 +121,8 @@ class Core(private val ctx: Application) {
     @Volatile private var speechAsked: String? = null
     private var rec: Recorder? = null
     private var recTurn = 0L
+    /** The current turn already rebuilt its route once after a dead microphone. */
+    private var rebuilt = false
     private var endedAt = 0L
 
     init {
@@ -435,7 +437,7 @@ class Core(private val ctx: Application) {
         val dir = File(turnsDir, "$id").apply { mkdirs() }
         File(dir, "project").writeText(project)
         player.paused = true
-        val r = Recorder(dir, am, onChunk = { sendChunk(id, it) }, onEnd = { sendEnd(id) })
+        val r = Recorder(dir, am, onChunk = { sendChunk(id, it) }, onEnd = { sendEnd(id) }, onProbe = { dead, silent, maxDb -> probed(id, dead, silent, maxDb) })
         try {
             r.start()
         } catch (e: Exception) {
@@ -448,6 +450,7 @@ class Core(private val ctx: Application) {
         }
         rec = r
         recTurn = id
+        rebuilt = false
         state.update { it.copy(recording = project, recordingSince = SystemClock.elapsedRealtime(), live = false) }
         Logx.line("turn.start", "id" to id, "project" to project)
         Cues.route = Cues.Route.Changing
@@ -456,18 +459,59 @@ class Core(private val ctx: Application) {
 
     @Synchronized
     private fun ready(id: Long, ok: Boolean) {
-        if (rec == null || recTurn != id) return
+        val r = rec?.takeIf { recTurn == id } ?: return
         if (!ok) {
             endTurn(discard = true, failed = true)
-            notice("Headset audio never connected, nothing was recorded", error = true)
+            notice(if (rebuilt) "Headset audio did not reconnect, the turn was dropped" else "Headset audio never connected, nothing was recorded", error = true)
             return
         }
+        r.reopen()
         Cues.route = Cues.Route.Call
         if (link.up) Cues.play(Cue.Start) else {
             Cues.play(Cue.Offline)
             notice("Server unreachable, this turn will be sent when it is back", sticky = true, error = true)
         }
-        state.update { it.copy(live = true, recordingSince = SystemClock.elapsedRealtime()) }
+        state.update { if (rebuilt) it.copy(live = true) else it.copy(live = true, recordingSince = SystemClock.elapsedRealtime()) }
+        r.probe()
+    }
+
+    /**
+     * The route sometimes comes up delivering digital silence (seen right after the previous turn's route went back).
+     * The first time, signal it at once, tear down the call and recorder, and bring both back up within the same
+     * turn; a second dead route ends the turn.
+     */
+    @Synchronized
+    private fun probed(id: Long, dead: Boolean, silent: Int, maxDb: Int) {
+        val r = rec?.takeIf { recTurn == id } ?: return
+        if (!dead) {
+            if (rebuilt) Logx.line("rec.revived", "id" to id, "silent" to silent, "max_db" to maxDb)
+            return
+        }
+        Logx.line("rec.dead", "id" to id, "silent" to silent, "of" to Recorder.PROBE_FRAMES, "max_db" to maxDb, "retry" to rebuilt)
+        if (rebuilt) {
+            endTurn(discard = true, failed = true)
+            notice("The microphone stayed silent after reconnecting, the turn was dropped", error = true)
+            return
+        }
+        rebuilt = true
+        r.close()
+        Cues.play(Cue.Error)
+        notice("Microphone was silent, reconnecting it. Wait for the start cue", error = true)
+        state.update { it.copy(live = false) }
+        scope.launch {
+            withTimeoutOrNull(3000) { while (Cues.busy) delay(20) }
+            synchronized(this@Core) {
+                if (rec !== r) return@launch
+                Cues.route = Cues.Route.Changing
+                call.end(id)
+            }
+            routeDown()
+            delay(500)
+            synchronized(this@Core) {
+                if (rec !== r) return@launch
+                call.begin(id, onReady = { ready(id, it) }, onHangup = { hungUp(id) })
+            }
+        }
     }
 
     @Synchronized
@@ -526,12 +570,14 @@ class Core(private val ctx: Application) {
      */
     private suspend fun mediaRouteBack() {
         val t0 = SystemClock.elapsedRealtime()
-        withTimeoutOrNull(3000) {
-            while (am.mode != AudioManager.MODE_NORMAL || (Build.VERSION.SDK_INT >= 31 && am.communicationDevice?.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO)) delay(50)
-        }
+        routeDown()
         val bt = am.getDevices(AudioManager.GET_DEVICES_OUTPUTS).any { it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP }
         delay(if (bt) 1500 else 300)
         Logx.line("route.back", "ms" to SystemClock.elapsedRealtime() - t0, "bt" to bt)
+    }
+
+    private suspend fun routeDown() = withTimeoutOrNull(3000) {
+        while (am.mode != AudioManager.MODE_NORMAL || (Build.VERSION.SDK_INT >= 31 && am.communicationDevice?.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO)) delay(50)
     }
 
     @Synchronized
