@@ -80,6 +80,8 @@ data class UiState(
     val page: String? = null,
     val chat: ChatUi? = null,
     val tab: Tab = Tab.Projects,
+    /** Bumped each time a chat is opened explicitly (tile, notification); the chat then lands on its newest line. */
+    val jump: Long = 0,
 )
 
 fun msg(kind: String, vararg kv: Pair<String, Any?>): String =
@@ -96,7 +98,8 @@ const val ARCHIVE_GROUP = -1L
 class Core(private val ctx: Application) {
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     val store = Store(ctx)
-    val state = MutableStateFlow(UiState(autoplay = store.autoplay, mfb = store.mfb, notify = store.notify, levels = Cue.entries.associateWith(store::level), selected = store.lastProject, collapsed = store.collapsed, page = store.page, chat = store.page?.let(::ChatUi)))
+    private val cache = Cache(File(ctx.cacheDir, "views"), scope)
+    val state = MutableStateFlow(UiState(autoplay = store.autoplay, mfb = store.mfb, notify = store.notify, levels = Cue.entries.associateWith(store::level), selected = store.lastProject, collapsed = store.collapsed, page = store.page, chat = store.page?.let(::cachedChat)))
     val link = Link(this)
     private val clips = Clips(File(ctx.filesDir, "replies"))
     val player = Player(clips, ::refreshClips)
@@ -232,9 +235,10 @@ class Core(private val ctx: Application) {
                 permissionFor = p
             }
             "Entries" -> {
+                val key = listKey(m.getString("project"), m.getString("path"))
                 val a = m.getJSONArray("entries")
-                val list = (0 until a.length()).map { a.getJSONObject(it) }.map { Entry(it.getString("name"), it.getBoolean("dir"), it.getLong("size")) }
-                waiting.remove(listKey(m.getString("project"), m.getString("path")))?.complete(list)
+                cache.put(viewKey(key), a.toString())
+                waiting.remove(key)?.complete(entries(a))
             }
             "FileData" -> waiting.remove(readKey(m.getString("project"), m.getString("path"), m.getLong("offset")))
                 ?.complete(FileChunk(m.getLong("total"), blob ?: ByteArray(0)))
@@ -255,6 +259,26 @@ class Core(private val ctx: Application) {
 
     private fun lines(a: JSONArray) = (0 until a.length()).map { a.getJSONObject(it) }.map { ChatLine(it.getLong("at"), it.getBoolean("user"), it.getString("text")) }
 
+    private fun entries(a: JSONArray) = (0 until a.length()).map { a.getJSONObject(it) }.map { Entry(it.getString("name"), it.getBoolean("dir"), it.getLong("size")) }
+
+    /** Cache keys carry the server key: two servers can have projects of the same name. */
+    private fun viewKey(k: String) = "${store.server()?.key}\u0000$k"
+
+    /** The last known transcript, still marked loading until the server's newest page arrives. */
+    private fun cachedChat(project: String): ChatUi = cache.get(viewKey("C$project"))?.let {
+        runCatching { JSONObject(it).let { o -> ChatUi(project, o.getString("session"), lines(o.getJSONArray("lines")), o.getBoolean("more")) } }.getOrNull()
+    } ?: ChatUi(project)
+
+    private fun saveChat(c: ChatUi) {
+        val session = c.session ?: return
+        val kept = c.lines.takeLast(CACHED_LINES)
+        val a = JSONArray(kept.map { JSONObject().put("at", it.at).put("user", it.user).put("text", it.text) })
+        cache.put(viewKey("C${c.project}"), JSONObject().put("session", session).put("more", c.more || kept.size < c.lines.size).put("lines", a).toString())
+    }
+
+    fun cachedList(project: String, path: String): List<Entry>? =
+        cache.get(viewKey(listKey(project, path)))?.let { runCatching { entries(JSONArray(it)) }.getOrNull() }
+
     /** Merges a page or a live line into the open chat. A new session (after a /clear) or a gap starts over. */
     private fun chat(project: String, session: String, got: List<ChatLine>, newest: Boolean = false, more: Boolean = false, live: Boolean = false) {
         val c = state.value.chat?.takeIf { it.project == project } ?: return
@@ -265,7 +289,9 @@ class Core(private val ctx: Application) {
         val fresh = c.session != session || (newest && more && got.isNotEmpty() && got.first().at > (c.lines.lastOrNull()?.at ?: -1))
         val lines = ((if (fresh) emptyList() else c.lines) + got).associateBy { it.at }.values.sortedBy { it.at }
         val keepMore = live || (newest && !fresh)
-        state.update { it.copy(chat = c.copy(session = session, lines = lines, more = if (keepMore) c.more else more, loading = if (live) c.loading else false)) }
+        val next = c.copy(session = session, lines = lines, more = if (keepMore) c.more else more, loading = if (live) c.loading else false)
+        state.update { it.copy(chat = next) }
+        saveChat(next)
     }
 
     private fun history(project: String, before: Long = NEWEST) = send(msg("History", "project" to project, "before" to before))
@@ -280,7 +306,8 @@ class Core(private val ctx: Application) {
         store.page = project
         if (project != null) store.lastProject = project
         val same = project != null && state.value.chat?.project == project
-        state.update { it.copy(page = project, selected = project ?: it.selected, chat = if (same) it.chat else project?.let(::ChatUi), tab = if (project == null) Tab.Projects else tab) }
+        val chat = if (same) state.value.chat else project?.let(::cachedChat)
+        state.update { it.copy(page = project, selected = project ?: it.selected, chat = chat, tab = if (project == null) Tab.Projects else tab, jump = it.jump + if (tab == Tab.Chat) 1 else 0) }
         if (!same) project?.let(::history)
         if (tab == Tab.Chat) project?.let(::seen)
         refreshClips()
@@ -780,5 +807,6 @@ class Core(private val ctx: Application) {
         const val PAGE = "page"
         const val NEWEST = Long.MAX_VALUE
         const val NOTICE_MS = 6000L
+        const val CACHED_LINES = 100
     }
 }

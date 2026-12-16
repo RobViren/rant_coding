@@ -131,10 +131,12 @@ private fun ext(name: String) = name.substringAfterLast('.', "").lowercase()
 
 @Composable
 private fun Listing(core: Core, project: String, path: String, state: LazyListState, clip: Track?, open: (String) -> Unit, view: (Entry) -> Unit) {
-    var entries by remember(path) { mutableStateOf<List<Entry>?>(null) }
+    var entries by remember(path) { mutableStateOf(core.cachedList(project, path)) }
     var err by remember(path) { mutableStateOf<String?>(null) }
     LaunchedEffect(project, path) {
-        runCatching { withContext(Dispatchers.IO) { core.list(project, path) } }.onSuccess { entries = it }.onFailure { err = it.message }
+        runCatching { withContext(Dispatchers.IO) { core.list(project, path) } }
+            .onSuccess { entries = it }
+            .onFailure { if (entries == null) err = it.message else core.notice("Could not refresh this folder: ${it.message}") }
     }
     err?.let { return Text(it, Modifier.padding(16.dp), color = MaterialTheme.colorScheme.error) }
     val list = entries ?: return Text("Loading", Modifier.padding(16.dp), color = Dim)

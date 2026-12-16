@@ -19,9 +19,13 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.isImeVisible
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.exclude
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -30,7 +34,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
@@ -165,13 +168,14 @@ val Palette = listOf(0x7FB8AE, 0xE6B566, 0xE57373, 0x81A1E6, 0xB39DDB, 0xA5D6A7,
 
 fun rgb(c: Long) = Color(0xFF000000 or c)
 
+val TAB_BAR = 56.dp
+
 fun tokens(n: Long) = if (n >= 1000) "${n / 1000}k" else "$n"
 
 private val clock = SimpleDateFormat("HH:mm", Locale.ROOT)
 
 fun Modifier.press(onLong: (() -> Unit)? = null, onClick: () -> Unit) = combinedClickable(onLongClick = onLong, onClick = onClick)
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun Screen(core: Core, s: UiState, back: () -> Unit, setNotify: (Boolean) -> Unit) {
     var settings by rememberSaveable { mutableStateOf(s.servers.isEmpty()) }
@@ -179,19 +183,13 @@ fun Screen(core: Core, s: UiState, back: () -> Unit, setNotify: (Boolean) -> Uni
     val tabs = rememberSaveableStateHolder()
     val page = s.page
     val tab = if (page == null) Tab.Projects else s.tab
-    Column(Modifier.fillMaxSize().safeDrawingPadding()) {
-        val notices = @Composable {
-            s.notice?.let {
-                Text(it, Modifier.fillMaxWidth().clickable { core.notice(null) }.padding(horizontal = 16.dp, vertical = 8.dp), color = if (s.noticeError) Rec else Muted, fontSize = 14.sp)
-            }
-            s.download?.let { Text("Downloading $it", Modifier.padding(horizontal = 16.dp, vertical = 4.dp), color = Muted, fontSize = 13.sp) }
-        }
+    // The keyboard slides over the tab bar instead of unmounting it: content takes only the IME height beyond the tab bar.
+    Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing.exclude(WindowInsets.ime))) {
         if (settings || tab == Tab.Projects) Column(Modifier.fillMaxWidth().background(S1)) {
             TopBar(core, s, settings, !settings, setNotify, { create = true }) { settings = !settings }
-            notices()
             HorizontalDivider(color = Line)
-        } else notices()
-        Box(Modifier.weight(1f).fillMaxWidth().clipToBounds()) {
+        }
+        Box(Modifier.weight(1f).fillMaxWidth().consumeWindowInsets(PaddingValues(bottom = if (settings) 0.dp else TAB_BAR)).imePadding().clipToBounds()) {
             when {
                 settings -> {
                     BackHandler { settings = false }
@@ -207,18 +205,43 @@ fun Screen(core: Core, s: UiState, back: () -> Unit, setNotify: (Boolean) -> Uni
                 }
                 else -> tabs.SaveableStateProvider("files/$page") { Browse(core, page) { core.showTab(Tab.Projects) } }
             }
+            Notices(core, s, Modifier.align(Alignment.BottomCenter))
         }
-        if (!settings && !WindowInsets.isImeVisible) TabBar(tab, page != null, core::showTab)
+        if (!settings) TabBar(tab, page != null, core::showTab)
     }
     if (create) NameDialog("New project", "", "Create", { create = false }) { core.create(it) }
 }
 
+/** Download progress and notices float over the bottom of the content so nothing shifts; tap a notice to dismiss it. */
+@Composable
+fun Notices(core: Core, s: UiState, modifier: Modifier) {
+    Column(modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        val shape = RoundedCornerShape(12.dp)
+        val pill = Modifier.fillMaxWidth().clip(shape).background(S2).border(1.dp, Line, shape)
+        s.download?.let { Text("Downloading $it", pill.padding(horizontal = 14.dp, vertical = 10.dp), color = Muted, fontSize = 13.sp) }
+        s.notice?.let { Text(it, pill.clickable { core.notice(null) }.padding(horizontal = 14.dp, vertical = 10.dp), color = if (s.noticeError) Rec else Muted, fontSize = 14.sp) }
+    }
+}
+
 @Composable
 fun TopBar(core: Core, s: UiState, settings: Boolean, toggles: Boolean, setNotify: (Boolean) -> Unit, create: () -> Unit, toggle: () -> Unit) {
-    Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 6.dp, top = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+    Row(Modifier.fillMaxWidth().height(56.dp).padding(start = 16.dp, end = 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
             Ic(R.drawable.logo, null, tint = Act, size = 26.dp)
-            Text("Soapbox", Modifier.padding(start = 8.dp), fontWeight = FontWeight.Bold, fontSize = 17.sp, letterSpacing = 0.2.sp, maxLines = 1)
+            Column(Modifier.padding(start = 8.dp)) {
+                Text("Soapbox", fontWeight = FontWeight.Bold, fontSize = 17.sp, letterSpacing = 0.2.sp, maxLines = 1)
+                if (s.link != "online") {
+                    val error = s.servers.isNotEmpty() && s.link != "connecting"
+                    Text(
+                        when {
+                            s.servers.isEmpty() -> "no server"
+                            s.link == "connecting" -> "reconnecting"
+                            else -> "server unreachable (${s.link})"
+                        },
+                        fontSize = 13.sp, lineHeight = 16.sp, color = if (error) Rec else Muted, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
         }
         if (toggles) {
             s.speech?.let { Toggle("Speech", it, R.drawable.ic_volume_up, R.drawable.ic_volume_off, core::setSpeech) }
@@ -236,23 +259,12 @@ fun TopBar(core: Core, s: UiState, settings: Boolean, toggles: Boolean, setNotif
             }
         }
     }
-    if (s.link != "online") {
-        val error = s.servers.isNotEmpty() && s.link != "connecting"
-        Text(
-            when {
-                s.servers.isEmpty() -> "no server"
-                s.link == "connecting" -> "reconnecting"
-                else -> "server unreachable (${s.link})"
-            },
-            Modifier.padding(start = 16.dp, bottom = 8.dp), fontSize = 13.sp, color = if (error) Rec else Muted,
-        )
-    }
 }
 
 /** Slim icon tabs; the selected one sits on a quiet pill. Chat and Files stay disabled until a project is opened. */
 @Composable
 fun TabBar(tab: Tab, enabled: Boolean, show: (Tab) -> Unit) {
-    Row(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 4.dp)) {
+    Row(Modifier.fillMaxWidth().height(TAB_BAR).padding(horizontal = 24.dp, vertical = 4.dp)) {
         listOf(Tab.Projects to R.drawable.ic_view_agenda, Tab.Chat to R.drawable.ic_forum, Tab.Files to R.drawable.ic_folder_open).forEach { (t, icon) ->
             val on = t == tab
             val usable = t == Tab.Projects || enabled

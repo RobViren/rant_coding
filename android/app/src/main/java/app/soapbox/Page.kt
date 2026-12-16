@@ -45,7 +45,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -85,7 +87,7 @@ fun Page(core: Core, s: UiState, name: String) {
             TalkButton(core, s, p, Modifier.padding(start = 10.dp, end = 6.dp, top = 10.dp).fillMaxWidth(), compact = true)
         }
         HorizontalDivider(color = Line)
-        Messages(core, s.chat, Modifier.weight(1f).fillMaxWidth().clipToBounds())
+        Messages(core, s.chat, s.jump, Modifier.weight(1f).fillMaxWidth().clipToBounds())
         HorizontalDivider(color = Line)
         Row(Modifier.fillMaxWidth().background(S1).padding(start = 12.dp, end = 12.dp, top = 10.dp, bottom = 12.dp), verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             val shape = RoundedCornerShape(14.dp)
@@ -109,13 +111,21 @@ fun Page(core: Core, s: UiState, name: String) {
 }
 
 @Composable
-private fun Messages(core: Core, chat: ChatUi?, modifier: Modifier) {
+private fun Messages(core: Core, chat: ChatUi?, jump: Long, modifier: Modifier) {
     val lines = chat?.lines.orEmpty().asReversed()
     val list = rememberLazyListState()
     val nearTop by remember { derivedStateOf { list.layoutInfo.visibleItemsInfo.lastOrNull()?.let { it.index >= list.layoutInfo.totalItemsCount - 4 } ?: false } }
     LaunchedEffect(nearTop, lines.size) { if (nearTop) core.olderChat() }
-    // The list keeps its place by key, so a line arriving at the bottom would land out of view.
-    LaunchedEffect(lines.firstOrNull()?.at) { if (list.firstVisibleItemIndex <= 1) list.animateScrollToItem(0) }
+    // The list keeps its place by key, so newer lines (or a first page replacing the Loading note) would land out of view.
+    // The request runs before the next measure, while firstVisibleItemIndex still describes what was on screen.
+    remember(lines.firstOrNull()?.at) { if (list.firstVisibleItemIndex <= 1) list.requestScrollToItem(0) }
+    var jumped by rememberSaveable { mutableLongStateOf(0L) }
+    LaunchedEffect(jump) {
+        if (jump != jumped) {
+            jumped = jump
+            list.scrollToItem(0)
+        }
+    }
     val away by remember { derivedStateOf { list.firstVisibleItemIndex > 1 } }
     val scope = rememberCoroutineScope()
     Box(modifier) {
