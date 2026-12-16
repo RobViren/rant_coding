@@ -1,13 +1,15 @@
 use crate::config::write_atomic;
 use serde::{Deserialize, Serialize};
 use soapbox_proto::{Group, GroupId};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
-/// User named groups and project membership, kept in groups.toml under XDG data.
+/// User named groups, project membership and the archived set, kept in groups.toml under XDG data.
+/// Archiving is only this flag: project folders never move.
 #[derive(Serialize, Deserialize, Default)]
 #[serde(default)]
 pub struct Groups {
+    pub archived: BTreeSet<String>,
     #[serde(rename = "group")]
     pub list: Vec<Group>,
     pub members: BTreeMap<String, GroupId>,
@@ -55,6 +57,17 @@ impl Groups {
             self.members.insert(project.into(), id);
         } else {
             return Err(std::io::Error::new(std::io::ErrorKind::NotFound, "no such group"));
+        }
+        self.save()
+    }
+
+    pub fn set_archived(&mut self, projects: &[String], archived: bool) -> std::io::Result<()> {
+        for p in projects {
+            if archived {
+                self.archived.insert(p.clone());
+            } else {
+                self.archived.remove(p);
+            }
         }
         self.save()
     }

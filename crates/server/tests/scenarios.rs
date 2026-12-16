@@ -570,3 +570,50 @@ async fn compaction_restarts_the_chat_from_its_boundary_whoever_runs_it() {
     .await;
     assert_eq!(newest(&mut c).await.0, latest, "resume picked another session");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn archive_is_a_flag_and_old_archive_dir_migrates_back() {
+    let mut s = Server::start("archive");
+    let kp = Keypair::generate().unwrap();
+    let mut c = s.pair(&kp).await;
+    create(&mut c, "demo").await;
+    let projects = s.root.join("projects");
+    std::fs::write(projects.join("demo/notes.txt"), "hi").unwrap();
+    c.send(ClientMsg::ArchiveProject { name: "demo".into(), archived: true }).await;
+    c.until(10, |m| matches!(m, ServerMsg::Project(p) if p.name == "demo" && p.archived).then_some(())).await;
+    assert!(projects.join("demo/notes.txt").exists());
+    assert!(!projects.join(".archive").exists());
+    c.send(ClientMsg::BrowseList { project: "demo".into(), path: String::new() }).await;
+    c.until(10, |m| {
+        matches!(m, ServerMsg::Entries { entries, .. } if entries.iter().any(|e| e.name == "notes.txt")).then_some(())
+    })
+    .await;
+    c.send(ClientMsg::CreateProject { name: "demo".into() }).await;
+    c.until(10, |m| matches!(m, ServerMsg::Error { .. }).then_some(())).await;
+    c.send(ClientMsg::ArchiveProject { name: "demo".into(), archived: false }).await;
+    c.until(10, |m| matches!(m, ServerMsg::Project(p) if p.name == "demo" && !p.archived).then_some(())).await;
+    assert!(projects.join("demo/notes.txt").exists());
+    c.send(ClientMsg::ArchiveProject { name: "demo".into(), archived: true }).await;
+    c.until(10, |m| matches!(m, ServerMsg::Project(p) if p.name == "demo" && p.archived).then_some(())).await;
+    drop(c);
+
+    for d in [".archive/old/src", ".archive/dup/inner", "dup"] {
+        std::fs::create_dir_all(projects.join(d)).unwrap();
+    }
+    s.restart();
+    assert!(projects.join("old/src").is_dir());
+    assert!(projects.join(".archive/dup/inner").is_dir());
+    assert!(!projects.join("dup/inner").exists());
+    let mut c = s.connect(&kp).await;
+    let listed = c
+        .until(10, |m| match m {
+            ServerMsg::Snapshot { projects, .. } => {
+                let mut v: Vec<(String, bool)> = projects.iter().map(|p| (p.name.clone(), p.archived)).collect();
+                v.sort();
+                Some(v)
+            }
+            _ => None,
+        })
+        .await;
+    assert_eq!(listed, [("demo".into(), true), ("dup".into(), false), ("old".into(), true)]);
+}

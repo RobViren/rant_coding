@@ -46,6 +46,7 @@ async fn main() -> anyhow::Result<()> {
     );
     let app = app::App::new(cfg, paths, keys, engines);
     app.gc_turns();
+    app.migrate_old_archive()?;
     tokio::spawn(app.clone().forward_tts(tts_rx));
     app.adopt_sessions().await;
     tokio::spawn(app.clone().watch_projects());

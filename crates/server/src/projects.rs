@@ -4,7 +4,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
-const ARCHIVE: &str = ".archive";
+const OLD_ARCHIVE: &str = ".archive";
 
 fn invalid(msg: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, msg)
@@ -35,27 +35,22 @@ fn activity(dir: &Path) -> u64 {
     newest.unwrap_or_else(|| mtime_ms(&real))
 }
 
-fn scan(dir: &Path, archived: bool, out: &mut Vec<Project>) {
-    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+/// Every project, most recently active first; archived, session state, context and group are left for the caller.
+pub fn list(root: &Path) -> Vec<Project> {
+    let mut out = Vec::new();
+    for e in std::fs::read_dir(root).into_iter().flatten().flatten() {
         let name = e.file_name().to_string_lossy().into_owned();
         if !name.starts_with('.') && e.path().is_dir() {
             out.push(Project {
                 active_ms: activity(&e.path()),
                 name,
-                archived,
+                archived: false,
                 session: SessionState::Stopped,
                 context: 0,
                 group: 0,
             });
         }
     }
-}
-
-/// Every project, most recently active first; session state and context are left for the caller to fill.
-pub fn list(root: &Path) -> Vec<Project> {
-    let mut out = Vec::new();
-    scan(root, false, &mut out);
-    scan(&root.join(ARCHIVE), true, &mut out);
     out.sort_by_key(|p| std::cmp::Reverse(p.active_ms));
     out
 }
@@ -68,7 +63,7 @@ fn valid(name: &str) -> bool {
     !name.is_empty() && !name.starts_with('.') && !name.contains('/') && name != ".."
 }
 
-/// The live (not archived) project dir, symlinks resolved.
+/// The project dir, symlinks resolved.
 pub fn path(root: &Path, name: &str) -> io::Result<PathBuf> {
     if !valid(name) {
         return Err(invalid("bad project name"));
@@ -80,24 +75,30 @@ pub fn create(root: &Path, name: &str) -> io::Result<()> {
     if !valid(name) || !name.chars().all(|c| c.is_ascii_alphanumeric() || "-_ ".contains(c)) {
         return Err(invalid("project names are letters, digits, space, - and _"));
     }
-    if root.join(name).exists() || root.join(ARCHIVE).join(name).exists() {
+    if root.join(name).exists() {
         return Err(io::Error::new(io::ErrorKind::AlreadyExists, "project exists"));
     }
     std::fs::create_dir_all(root.join(name))
 }
 
-/// Moves the entry (dir or symlink) into or out of the archive dir; nothing is ever deleted.
-pub fn archive(root: &Path, name: &str, archived: bool) -> io::Result<()> {
-    if !valid(name) {
-        return Err(invalid("bad project name"));
+/// Archiving once moved projects into <root>/.archive; moves them back and returns their names.
+/// A name already taken at the top level stays put; nothing is ever deleted.
+pub fn migrate_old_archive(root: &Path) -> Vec<String> {
+    let old = root.join(OLD_ARCHIVE);
+    let mut moved = Vec::new();
+    for e in std::fs::read_dir(&old).into_iter().flatten().flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        let to = root.join(&name);
+        if to.symlink_metadata().is_ok() {
+            log!("archive.migrate.conflict", name = name);
+        } else if let Err(err) = std::fs::rename(e.path(), &to) {
+            log!("archive.migrate.fail", name = name, err = err);
+        } else {
+            moved.push(name);
+        }
     }
-    let (live, arch) = (root.join(name), root.join(ARCHIVE).join(name));
-    let (from, to) = if archived { (live, arch) } else { (arch, live) };
-    if to.symlink_metadata().is_ok() {
-        return Err(io::Error::new(io::ErrorKind::AlreadyExists, "target exists"));
-    }
-    std::fs::create_dir_all(root.join(ARCHIVE))?;
-    std::fs::rename(from, to)
+    let _ = std::fs::remove_dir(&old);
+    moved
 }
 
 /// Resolves `rel` inside the project and refuses anything that lands outside it, via .. or a symlink.

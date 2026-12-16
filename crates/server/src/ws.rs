@@ -89,10 +89,7 @@ async fn handle(app: &Arc<App>, msg: ClientMsg, to: &Outbox) {
             if archived {
                 app.stop_session(&name).await;
             }
-            match projects::archive(root, &name, archived) {
-                Ok(()) => app.project_changed(&name),
-                Err(e) => fail(e),
-            }
+            app.archive_project(&name, archived).unwrap_or_else(fail)
         }
         ClientMsg::StartSession { project } => match projects::path(root, &project) {
             Ok(_) => drop(app.session(&project)),

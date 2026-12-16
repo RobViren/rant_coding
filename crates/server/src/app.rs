@@ -72,7 +72,9 @@ impl App {
     fn fill(&self, p: &mut Project) {
         (p.session, p.context) =
             self.states.lock().unwrap().get(&p.name).copied().unwrap_or((SessionState::Stopped, 0));
-        p.group = self.groups.lock().unwrap().of(&p.name);
+        let groups = self.groups.lock().unwrap();
+        p.group = groups.of(&p.name);
+        p.archived = groups.archived.contains(&p.name);
     }
 
     fn groups_changed(&self) {
@@ -96,6 +98,22 @@ impl App {
     pub fn move_project(&self, project: &str, id: GroupId) -> std::io::Result<()> {
         self.groups.lock().unwrap().assign(project, id)?;
         self.project_changed(project);
+        Ok(())
+    }
+
+    pub fn archive_project(&self, project: &str, archived: bool) -> std::io::Result<()> {
+        projects::path(&self.cfg.projects_dir, project)?;
+        self.groups.lock().unwrap().set_archived(&[project.into()], archived)?;
+        self.project_changed(project);
+        Ok(())
+    }
+
+    pub fn migrate_old_archive(&self) -> std::io::Result<()> {
+        let moved = projects::migrate_old_archive(&self.cfg.projects_dir);
+        if !moved.is_empty() {
+            log!("archive.migrated", names = moved.join(","));
+            self.groups.lock().unwrap().set_archived(&moved, true)?;
+        }
         Ok(())
     }
 
@@ -243,7 +261,8 @@ impl App {
     /// Picks up claude sessions still running in tmux from before a server restart.
     pub async fn adopt_sessions(self: &Arc<Self>) {
         let live = self.tmux.sessions().await;
-        for p in projects::list(&self.cfg.projects_dir) {
+        for mut p in projects::list(&self.cfg.projects_dir) {
+            self.fill(&mut p);
             if !p.archived && live.contains(&session::tmux_name(&p.name)) {
                 self.session(&p.name);
             }
